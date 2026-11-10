@@ -62,10 +62,35 @@ Workers Custom Domain，实测 HTTPS `200`、证书由受信 CA 签发、SAN 明
 3. 贵方能生成该小程序的 **`authorizer_access_token`**（短期凭证）：用贵方
    `component_appid` / `component_secret` / `authorizer_refresh_token` 换取，
    见官方 [获取授权方令牌](https://developers.weixin.qq.com/doc/oplatform/openApi/ticket-token/api_getauthorizeraccesstoken)。
-   **请勿把 token 发给需求方、贴进聊天或写入日志**；仅在贵方服务器环境变量中使用。
+   若由贵方自行执行，**请勿把 token 发给需求方、贴进聊天或写入日志**，
+   仅在贵方服务器环境变量中使用；若按 §3.1 由需求方代执行，凭证同样
+   只写入执行机环境变量，不进入聊天、仓库或日志。
 
 需求方仓库内没有 `component_appid` / `component_secret` /
 `authorizer_refresh_token`，因此无法代为调用，需由贵方执行。
+
+### 3.1 若由需求方代执行（即「服务商凭据交到本方手里」）
+
+**角色边界**：服务商身份由「微信开放平台第三方平台账号 + 小程序管理员把权限集 18
+授权给该账号」共同确定，不能靠声明取得。本方能接手的是**执行动作**，前提是拿到
+该账号的凭据；没有凭据就不能调用微信接口，也不会伪造接口响应。
+
+二选一即可（都只从环境变量读取，不落盘、不回显）：
+
+| 方案 | 需要提供的环境变量 | 说明 |
+| --- | --- | --- |
+| **甲（推荐，最省事）** | `WX_AUTHORIZER_ACCESS_TOKEN` | 服务商直接签发的授权方令牌，有效期 2 小时；过期重新签发即可 |
+| **乙（可长期重复执行）** | `WX_COMPONENT_APPID`、`WX_COMPONENT_SECRET`、`WX_COMPONENT_VERIFY_TICKET`、`WX_AUTHORIZER_APPID`、`WX_AUTHORIZER_REFRESH_TOKEN` | 脚本自动完成 `api_component_token` → `api_authorizer_token` 两级换取 |
+
+方案乙的限制：`component_verify_ticket` 由微信每 10 分钟推送到服务商配置的
+「授权事件接收 URL」，且推送内容是加密的，**无法凭空生成、也无法从公众平台后台
+复制**。需要服务商提供最近一次解密后的值；过期会返回 `61005`，出口 IP 未加白
+名单返回 `61004`。
+
+另一种彻底绕开服务商的办法是**解除权限集 18 授权**
+（公众平台 → 设置 → 第三方设置 → 授权管理 → 解除授权），小程序即恢复自行配置
+服务器域名的能力；代价是官方明确「开发权限托管后所有发布操作必须通过该第三方
+平台」，原托管发布链需先确认是否受影响。
 
 ## 4. 三步操作（可直接复制；均需在服务器端调用，不可前端调用）
 
@@ -95,14 +120,28 @@ curl -sS -X POST "https://api.weixin.qq.com/wxa/get_effective_domain?access_toke
 可安全重复执行（默认 dry-run，凭证只从环境变量读取、不回显）：
 
 ```bash
-WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs            # 空跑确认请求体
-WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --apply     # 提交 add（三类）
-WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --effective # 查生效域名
+WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --probe --json > probe.json      # 只读自检
+WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs           # 空跑确认请求体
+WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --apply --json > apply.json    # 提交 add（三类）
+WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --effective --json > effective.json
+
+# 若服务商提供的是长期凭据而非短期 token：
+node deploy/wechat-domain.mjs --from-component --probe --json > probe.json
+node deploy/wechat-domain.mjs --from-component --apply --json > apply.json
 ```
+
+`--probe` 只调用 `get` + `get_effective_domain`，用于第一步确认权限集 18、当前配置与
+发布后生效状态，不修改配置、不消耗每月 50 次配额；但**备案校验只在 `action=add`
+时触发**，所以 `--probe` 通过不代表备案一定没问题。`--json` 时 stdout 只有结构化
+JSON（可直接回传/存档），人类日志走 stderr，凭证仅显示尾号。
 
 若贵方已按**旧版操作单**只配置了 `requestdomain`，无需手工构造请求体，直接再跑一次
 `--apply` 即可自动补上 `uploaddomain` / `downloaddomain`。
 仅需 request 分类时可用 `--scope request`（兼容旧行为）。
+
+脚本本地 HTTP mock 回归 **50/50** 通过（`node deploy/wechat-domain.test.mjs`），
+覆盖三类请求体、增量补齐、错误码释义、`--probe`、`--from-component` 令牌链与
+`--json` 输出。
 
 ## 5. 成功判据
 
@@ -169,6 +208,12 @@ WX_AUTHORIZER_ACCESS_TOKEN="$WX_TOKEN" node deploy/wechat-domain.mjs --effective
 请把**步骤 1 / 2 / 3 的原始 JSON 响应**回传需求方（token 请脱敏），
 以便确认配置成功与发布后生效状态。若返回任何非 0 的 `errcode`，
 请连同 `errmsg` 一并回传。
+
+用脚本执行时，上节生成的 `probe.json` / `apply.json` / `effective.json`
+即为可回传的结构化结果：含 `current` / `missing` / `requestBody` /
+`response` / `direct_domain` / `effective_domain` / `missingInEffective`
+等字段，且不含完整凭证。若由本方代执行，这三份文件由脚本直接产出，
+无需人工整理、也无需手工编造响应。
 
 ## 10. 官方文档索引
 

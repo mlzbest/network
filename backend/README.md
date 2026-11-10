@@ -749,12 +749,17 @@ Custom Domain 与 DNS 记录由 Cloudflare 复用。`preflight.mjs --workers` �
 | **D. 微信云托管** | 后端迁到云托管，用 `callContainer` 调用 | 官方明确「无需配置通讯域名」，彻底绕开该问题 | 需把 Workers Free + Hyperdrive + R2 整套迁移，成本最高 |
 
 **前置条件（任一条不满足都会失败）**：
-1. `maolizheng.xyz` 已完成 ICP 备案且有效——第三方托管**不是**备案豁免，接口会返回
-   `no_icp_domain`；
+1. `maolizheng.xyz` 已完成 ICP 备案且有效——第三方托管**不是**备案豁免，方式二
+   接口会返回 `45082 need icp license for the url domain`（`no_icp_domain` 是
+   方式一 `modify_domain` 的返回字段）；
 2. 权限集 18 已授权给对应服务商；该权限集互斥，同时只能授权给一家（否则返回
    `61007 api is unauthorized to component`）；
-3. 能拿到该服务商签发的 `authorizer_access_token`（短期凭证，本项目仓库内没有
-   `component_appid` / `component_secret` / `authorizer_refresh_token`，因此无法代为调用）。
+3. 能拿到 `authorizer_access_token`（服务商短期凭证，2 小时有效），或服务商的
+   `component_appid` / `component_appsecret` / `component_verify_ticket` /
+   `authorizer_appid` / `authorizer_refresh_token` 五件套。**「服务商」是开放平台
+   账号身份 + 小程序管理员授权，不是可以自行声明的角色**；仓库与会话中均无上述
+   凭证，因此本方无法凭空代为调用微信接口，也不会伪造接口响应。`component_verify_ticket`
+   由微信每 10 分钟推送到服务商「授权事件接收 URL」，需其提供最近一次解密后的值。
 
 **已选定路径 A（方式二）**。完整、可直接转发给服务商的自包含操作单见
 **`deploy/WECHAT_DOMAIN_HANDOFF.md`**：含 AppID、curl 三步（get → add →
@@ -765,23 +770,38 @@ get_effective_domain）、成功判据、官方错误码表、前置条件与回
 读取且不回显：
 
 ```bash
-# 1) 先空跑，确认请求体（先 get 再 add，不重复添加已有域名）
-WX_AUTHORIZER_ACCESS_TOKEN=<服务商提供的 token> node deploy/wechat-domain.mjs
+# 0) 拿到 token 后先只读自检：查当前配置 + 发布后生效域名，不改配置、不耗配额
+WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --probe --json > probe.json
 
-# 2) 确认无误后提交（方式二）
-WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --apply
+# 1) 空跑确认请求体（先 get 再 add，只补缺失分类）
+WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs
+
+# 2) 提交（方式二，一次追加三类）；--json 产出可回传/存档的结构化结果
+WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --apply --json > apply.json
 
 # 3) 发布前核对「发布后生效」的域名
-WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --effective
+WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --effective --json > effective.json
+
+# 若服务商只给长期凭据而不直接给 token：五件套从环境变量读取，自动换取短期令牌
+#   WX_COMPONENT_APPID / WX_COMPONENT_SECRET / WX_COMPONENT_VERIFY_TICKET
+#   WX_AUTHORIZER_APPID / WX_AUTHORIZER_REFRESH_TOKEN
+node deploy/wechat-domain.mjs --from-component --apply --json
 
 # 若服务商只支持方式一：先由其调用 modify_wxa_server_domain 登记域名，再：
 WX_AUTHORIZER_ACCESS_TOKEN=<token> node deploy/wechat-domain.mjs --mode standard --apply
 ```
 
+`--probe` 用 `get` + `get_effective_domain` 判断权限集、现状与线上生效状态，
+只读且可重复执行；但**备案校验只在 `action=add` 时触发**，所以 `--probe`
+无法预判 `45082`。`--json` 时 stdout 只有 JSON，人类日志走 stderr，凭证仅以
+尾号形式出现。`--from-component` 依次调用 `api_component_token` →
+`api_authorizer_token`，凭证只在内存中使用、不落盘。
+
 脚本覆盖 get/add、逐类比对只补缺失分类、三类已存在跳过、方式二 `45082`
 未备案、方式一 `85303` 与 `no_icp_domain` 伪成功、`61007` 权限集冲突、
-`85015` / `86102` 等官方错误码、两种方式切换与生效域名查询；本地 HTTP mock
-测试 **32/32** 通过（`node deploy/wechat-domain.test.mjs`，用例已入库）。
+`85015` / `86102` 等官方错误码、两种方式切换、生效域名查询、`--probe`
+只读自检、`--from-component` 令牌链与 `--json` 结构化输出；本地 HTTP mock
+测试 **50/50** 通过（`node deploy/wechat-domain.test.mjs`，用例已入库）。
 错误码释义已按官方 `modifyserverdomaindirectly` / `modifyserverdomain` 文档
 校正：方式二未备案返回 `45082`，`no_icp_domain` / `invalid_requestdomain` 是
 方式一字段；`85015` 是「该账号不是小程序账号」而非域名数量问题。

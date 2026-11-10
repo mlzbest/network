@@ -7,7 +7,8 @@
  * （request / uploadFile / downloadFile）请求体构造、--scope request 兼容、
  * 按分类增量补齐、全部已存在跳过、方式一路径、61007 权限集提示、
  * 方式二 45082 未备案、85015/86102/85303 错误码释义、errcode=0 但
- * no_icp_domain 的伪成功、以及发布后生效域名查询。
+ * no_icp_domain 的伪成功、发布后生效域名查询、--probe 只读自检、
+ * --from-component 自动换令牌、ticket 过期提示、以及 --json 结构化输出。
  *
  * 注意：必须使用异步 spawn。spawnSync 会阻塞父进程事件循环，本机 mock server
  * 无法响应，子进程 fetch 会超时。
@@ -39,15 +40,41 @@ let scenario = 'normal';
 let existingFields = new Set();
 const calls = [];
 
+const COMP_ENV = {
+  WX_COMPONENT_APPID: 'wx-component-fake',
+  WX_COMPONENT_SECRET: 'secret-fake',
+  WX_COMPONENT_VERIFY_TICKET: 'ticket-fake',
+  WX_AUTHORIZER_APPID: 'wx24a39e0a660ee585',
+  WX_AUTHORIZER_REFRESH_TOKEN: 'refresh-fake',
+};
+
 const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (d) => { raw += d; });
   req.on('end', () => {
     const body = raw ? JSON.parse(raw) : {};
-    const path = new URL(req.url, 'http://x').pathname;
-    calls.push({ path, body });
+    const url = new URL(req.url, 'http://x');
+    const path = url.pathname;
+    calls.push({ path, body, token: url.searchParams.get('access_token') || '' });
     res.setHeader('content-type', 'application/json');
 
+    // 第三方平台令牌链路（--from-component）
+    if (path === '/cgi-bin/component/api_component_token') {
+      if (scenario === 'err61005') {
+        res.end(JSON.stringify({ errcode: 61005, errmsg: 'component ticket is expired' }));
+      } else {
+        res.end(JSON.stringify({ component_access_token: 'fake-component-token', expires_in: 7200 }));
+      }
+      return;
+    }
+    if (path === '/cgi-bin/component/api_authorizer_token') {
+      res.end(JSON.stringify({
+        authorizer_access_token: 'fake-authorizer-token',
+        authorizer_refresh_token: 'refresh-fake',
+        expires_in: 7200,
+      }));
+      return;
+    }
     if (path === '/wxa/get_effective_domain') {
       res.end(JSON.stringify({
         errcode: 0, errmsg: 'ok',
@@ -91,13 +118,19 @@ await new Promise((resolve, reject) => {
   server.listen(PORT, '127.0.0.1', resolve);
 });
 
-function run(args = [], withToken = true) {
+function run(args = [], withToken = true, extraEnv = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [SCRIPT, ...args], {
       env: {
         ...process.env,
         WX_API_BASE: `http://127.0.0.1:${PORT}`,
         WX_AUTHORIZER_ACCESS_TOKEN: withToken ? 'fake-token-ABCDEFG' : '',
+        WX_COMPONENT_APPID: '',
+        WX_COMPONENT_SECRET: '',
+        WX_COMPONENT_VERIFY_TICKET: '',
+        WX_AUTHORIZER_APPID: '',
+        WX_AUTHORIZER_REFRESH_TOKEN: '',
+        ...extraEnv,
       },
     });
     let stdout = '';
@@ -214,6 +247,67 @@ scenario = 'normal';
 const eff = await run(['--effective']);
 check('--effective 退出 0', eff.status === 0, eff.stderr);
 check('打印发布后生效域名', eff.stdout.includes('effective_domain') && eff.stdout.includes(TARGET));
+
+// 13. --probe 只读自检：get + effective，绝不发 add
+calls.length = 0;
+const probe = await run(['--probe']);
+check('--probe 退出 0', probe.status === 0, probe.stderr);
+check('--probe 只发 get + effective', calls.length === 2
+  && calls[0]?.body?.action === 'get'
+  && calls[1]?.path === '/wxa/get_effective_domain');
+check('--probe 输出自检结论', probe.stdout.includes('自检结论')
+  && probe.stdout.includes('effective_domain'));
+check('--help 列出新能力', (await run(['--help'])).stdout.includes('--from-component')
+  && (await run(['--help'])).stdout.includes('--probe'));
+
+// 14. --json 结构化输出：stdout 只有 JSON，凭证不回显
+const probeJson = await run(['--probe', '--json']);
+let parsedProbe = null;
+try { parsedProbe = JSON.parse(probeJson.stdout.trim()); } catch { /* 下面断言会失败 */ }
+check('--probe --json 输出合法 JSON', probeJson.status === 0 && parsedProbe !== null);
+check('JSON 含四类域名与缺失分析', !!parsedProbe?.probe?.effective_domain
+  && Array.isArray(parsedProbe?.probe?.missingInDirect)
+  && parsedProbe.probe.missingInDirect.includes('uploaddomain'));
+check('JSON 不泄露完整凭证', !probeJson.stdout.includes('fake-token-ABCDEFG')
+  && parsedProbe?.tokenTail === `…${'fake-token-ABCDEFG'.slice(-4)}`);
+
+const applyJson = await run(['--apply', '--json']);
+let parsedApply = null;
+try { parsedApply = JSON.parse(applyJson.stdout.trim()); } catch { /* 下面断言会失败 */ }
+check('--apply --json 输出合法 JSON', applyJson.status === 0 && parsedApply !== null);
+check('JSON 标记已提交与新增分类', parsedApply?.applied === true
+  && parsedApply?.response?.errcode === 0
+  && parsedApply?.addedScopes?.length === 3);
+check('JSON 模式下人类日志走 stderr', applyJson.stderr.includes('配置成功'));
+
+// 15. --from-component：三件套自动换取令牌后执行主流程
+calls.length = 0;
+const comp = await run(['--apply', '--from-component'], false, COMP_ENV);
+check('--from-component 退出 0', comp.status === 0, comp.stderr);
+check('令牌链路顺序正确', calls.length === 4
+  && calls[0]?.path === '/cgi-bin/component/api_component_token'
+  && calls[1]?.path === '/cgi-bin/component/api_authorizer_token'
+  && calls[2]?.body?.action === 'get'
+  && calls[3]?.body?.action === 'add');
+check('换取请求体字段符合官方', calls[0]?.body?.component_appid === 'wx-component-fake'
+  && !!calls[0]?.body?.component_appsecret
+  && !!calls[0]?.body?.component_verify_ticket
+  && calls[1]?.body?.authorizer_appid === 'wx24a39e0a660ee585'
+  && calls[1]?.token === 'fake-component-token');
+check('业务调用使用换来的授权方令牌', calls[3]?.token === 'fake-authorizer-token');
+check('stdout 标明凭证来源', comp.stdout.includes('凭证=component'));
+
+// 16. component 凭据缺失 / ticket 过期
+const noTicket = await run(['--apply', '--from-component'], false,
+  { ...COMP_ENV, WX_COMPONENT_VERIFY_TICKET: '' });
+check('缺 ticket 退出 2', noTicket.status === 2
+  && noTicket.stderr.includes('WX_COMPONENT_VERIFY_TICKET'));
+
+scenario = 'err61005';
+const badTicket = await run(['--apply', '--from-component'], false, COMP_ENV);
+check('61005 退出 1', badTicket.status === 1);
+check('61005 提示 ticket 过期', badTicket.stderr.includes('component_verify_ticket 已过期'));
+scenario = 'normal';
 
 server.close();
 console.log(`\n=== wechat-domain mock: ${pass}/${pass + fail} 通过 ===`);
