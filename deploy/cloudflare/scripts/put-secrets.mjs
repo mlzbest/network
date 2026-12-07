@@ -71,10 +71,12 @@ if (dryRun) {
   process.exit(0);
 }
 
-const wrangler = join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
+// 用 node 直接跑 wrangler.js：Windows 下 spawnSync 启动 .cmd 需要 shell:true
+// （Node >= 18.20 出于 CVE-2024-27980 强制），直接 spawn 会 EINVAL 且无输出。
+const wranglerJs = join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 let failed = 0;
 for (const [key, value] of entries) {
-  const r = spawnSync(wrangler, ['secret', 'put', key, ...configArgs], {
+  const r = spawnSync(process.execPath, [wranglerJs, 'secret', 'put', key, ...configArgs], {
     cwd: ROOT,
     input: `${value}\n`,
     encoding: 'utf8',
