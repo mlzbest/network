@@ -30,17 +30,17 @@ CREATE TABLE IF NOT EXISTS profiles (
   openid                    text,
   unionid                   text,
   hide_presence             boolean NOT NULL DEFAULT false,
-  created_at                timestamptz NOT NULL DEFAULT now(),
-  last_active_at            timestamptz,
+  created_at                TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
+  last_active_at            TEXT,
   last_lat                  double precision,
   last_lng                  double precision,
-  last_location_at          timestamptz,
-  last_login_at             timestamptz,
-  last_logout_at            timestamptz,
-  last_seen_boundary_at     timestamptz,
-  presence_at               timestamptz,
+  last_location_at          TEXT,
+  last_login_at             TEXT,
+  last_logout_at            TEXT,
+  last_seen_boundary_at     TEXT,
+  presence_at               TEXT,
   presence_state            text,
-  recovery_sent_at          timestamptz,
+  recovery_sent_at          TEXT,
   recovery_token_hash       text,
   -- 自研鉴权专用：scrypt 口令哈希。仅后端 auth 层直连读取，
   -- 列白名单（schema-map.ts）刻意不含此列，杜绝经 /api/db 外泄。
@@ -58,8 +58,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   user1_id       uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   user2_id       uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   last_message   text,
-  last_message_at timestamptz,
-  created_at     timestamptz NOT NULL DEFAULT now(),
+  last_message_at TEXT,
+  created_at     TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
   CONSTRAINT users_distinct CHECK (user1_id <> user2_id)
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_participants
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS conversation_deletes (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id         uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-  created_at      timestamptz NOT NULL DEFAULT now(),
+  created_at      TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
   UNIQUE (user_id, conversation_id)
 );
 CREATE INDEX IF NOT EXISTS idx_conv_deletes_conv ON conversation_deletes(conversation_id);
@@ -87,10 +87,10 @@ CREATE TABLE IF NOT EXISTS messages (
   media_url        text,
   reply_to_id      uuid REFERENCES messages(id) ON DELETE SET NULL,
   reply_to_content text,
-  delivered_at     timestamptz,
-  read_at          timestamptz,
-  revoked_at       timestamptz,
-  created_at       timestamptz NOT NULL DEFAULT now()
+  delivered_at     TEXT,
+  read_at          TEXT,
+  revoked_at       TEXT,
+  created_at       TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z')
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
   ON messages(conversation_id, created_at);
@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS message_deletes (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id    uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
   UNIQUE (user_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_deletes_msg ON message_deletes(message_id);
@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS message_visibility (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id    uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
   UNIQUE (user_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_visibility_msg ON message_visibility(message_id);
@@ -122,7 +122,7 @@ CREATE INDEX IF NOT EXISTS idx_msg_visibility_msg ON message_visibility(message_
 CREATE TABLE IF NOT EXISTS login_events (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id    uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-  logged_at  timestamptz NOT NULL DEFAULT now()
+  logged_at  TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z')
 );
 CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, logged_at);
 
@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS user_location_history (
   lng          double precision NOT NULL,
   name         text,
   address      text,
-  recorded_at  timestamptz NOT NULL DEFAULT now()
+  recorded_at  TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z')
 );
 CREATE INDEX IF NOT EXISTS idx_location_user ON user_location_history(user_id, recorded_at);
 
@@ -142,8 +142,8 @@ CREATE TABLE IF NOT EXISTS user_we_run_steps (
   user_id    uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   day        date NOT NULL,
   steps      integer NOT NULL DEFAULT 0,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
+  created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
+  updated_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
   UNIQUE (user_id, day)
 );
 

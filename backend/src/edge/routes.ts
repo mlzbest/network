@@ -99,7 +99,7 @@ async function recoverySend(
   }
 
   const { rows } = await query<ProfileRow>(
-    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE email = $1 LIMIT 1',
+    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE email = ? LIMIT 1',
     [inputEmail],
   );
   const account = rows[0];
@@ -127,7 +127,7 @@ async function recoverySend(
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const tokenHash = sha256Hex(code);
   await query(
-    'UPDATE profiles SET recovery_token_hash = $1, recovery_sent_at = now() WHERE id = $2',
+    'UPDATE profiles SET recovery_token_hash = ?, recovery_sent_at = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id = ?',
     [tokenHash, account.id],
   );
 
@@ -139,7 +139,7 @@ async function recoverySend(
     // 回滚到「无待验证验证码」状态；带 hash 条件避免误清并发发出的新验证码。
     try {
       await query(
-        'UPDATE profiles SET recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = $1 AND recovery_token_hash = $2',
+        'UPDATE profiles SET recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = ? AND recovery_token_hash = ?',
         [account.id, tokenHash],
       );
     } catch (rollbackErr: any) {
@@ -181,7 +181,7 @@ async function recoveryVerify(
   }
 
   const { rows } = await query<ProfileRow>(
-    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE username = $1 LIMIT 1',
+    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE username = ? LIMIT 1',
     [inputUsername],
   );
   const prof = rows[0];
@@ -214,7 +214,7 @@ async function recoveryVerify(
 
   const hash = await hashPassword(newPassword);
   await query(
-    'UPDATE profiles SET password_hash = $1, recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = $2',
+    'UPDATE profiles SET password_hash = ?, recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = ?',
     [hash, prof.id],
   );
   return { status: 200, body: { ok: true, reset: true } };
@@ -234,18 +234,18 @@ async function updateEmail(
     return { status: 400, body: { error: '请填写你自己的真实邮箱，不要用系统内部地址' } };
   }
 
-  const { rows } = await query('SELECT email FROM profiles WHERE id = $1', [uid]);
+  const { rows } = await query('SELECT email FROM profiles WHERE id = ?', [uid]);
   const current = (rows[0]?.email || '').trim().toLowerCase();
   if (newEmail === current) {
     return { status: 400, body: { error: '新邮箱与当前邮箱相同，无需修改' } };
   }
 
-  const taken = await query('SELECT id FROM profiles WHERE email = $1 AND id <> $2', [newEmail, uid]);
+  const taken = await query('SELECT id FROM profiles WHERE email = ? AND id <> ?', [newEmail, uid]);
   if (taken.rowCount && taken.rowCount > 0) {
     return { status: 409, body: { error: '该邮箱已被其他账号使用，请换一个邮箱' } };
   }
 
-  await query('UPDATE profiles SET email = $1 WHERE id = $2', [newEmail, uid]);
+  await query('UPDATE profiles SET email = ? WHERE id = ?', [newEmail, uid]);
   return { status: 200, body: { ok: true, email: newEmail, placeholder_email: null } };
 }
 
@@ -340,7 +340,7 @@ export async function edgeRouter(app: FastifyInstance) {
 
       // 2) 按 openid 找账号；没有则建（email 用 {openid}@wx.local 占位，与原体系一致）
       const { rows } = await query<ProfileRow>(
-        'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE openid = $1 LIMIT 1',
+        'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE openid = ? LIMIT 1',
         [openid],
       );
       let profile = rows[0];
@@ -349,7 +349,7 @@ export async function edgeRouter(app: FastifyInstance) {
         const email = `${openid}@wx.local`;
         const username = `wx_${openid.slice(0, 10)}`;
         await query(
-          'INSERT INTO profiles (id, username, email, openid, unionid, created_at) VALUES ($1, $2, $3, $4, $5, now())',
+          'INSERT INTO profiles (id, username, email, openid, unionid, created_at) VALUES (?, ?, ?, ?, ?, strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\'))',
           [id, username, email, openid, unionid ?? null],
         );
         profile = {
@@ -361,7 +361,7 @@ export async function edgeRouter(app: FastifyInstance) {
         };
       } else if (unionid && !profile.email?.includes('@wx.local')) {
         // 已有账号补充 unionid（非必须）
-        await query('UPDATE profiles SET unionid = $1 WHERE id = $2', [unionid, profile.id]).catch(() => {});
+        await query('UPDATE profiles SET unionid = ? WHERE id = ?', [unionid, profile.id]).catch(() => {});
       }
 
       // 3) 直接签发会话（自建后端无 magiclink/verifyOtp 环节）

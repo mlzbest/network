@@ -10,18 +10,18 @@
   "observability": { "enabled": true },
   "workers_dev": true,
 
-  "hyperdrive": [
+  // D1（SQLite）数据库绑定：同账户零外部依赖，不需要 Supabase / 连接串。
+  // 建表：wrangler d1 execute detect-network-db --remote --file ../../backend/src/db/schema.d1.sql
+  "d1_databases": [
     {
-      "binding": "HYPERDRIVE",
-      // provision-hyperdrive.mjs 创建配置后会把真实 id 写回这里。
-      // 全 0 是本地开发占位：wrangler dev 使用 localConnectionString，不查远端 config。
-      "id": "00000000000000000000000000000000",
-      "localConnectionString": "postgres://postgres:postgres@127.0.0.1:55432/postgres"
+      "binding": "DB",
+      "database_name": "detect-network-db",
+      "database_id": "50a467a0-e1b1-4532-b201-c9a61e574650"
     }
   ],
 
   // 非密钥运行参数。JWT_SECRET / R2_* 等走 wrangler secret / .dev.vars。
-  // DATABASE_URL 不需要注入 Worker：Hyperdrive binding 直接提供 connectionString。
+  // D1 模式下无需 DATABASE_URL；Hyperdrive 路径（wrangler.jsonc）才需要。
   "vars": {
     "NODE_ENV": "production",
     "TZ": "Asia/Shanghai",

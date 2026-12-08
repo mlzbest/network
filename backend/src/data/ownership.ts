@@ -20,15 +20,15 @@ export function ownershipWhere(
   switch (table) {
     case 'profiles':
       if (op === 'select') return null; // 可读全部
-      return { sql: 'id = $1', params: [uid] };
+      return { sql: 'id = ?', params: [uid] };
     case 'conversations':
       if (op === 'insert') return null; // 由 enforceInsertOwner 单独校验参与者
-      return { sql: '(user1_id = $1 OR user2_id = $1)', params: [uid] };
+      return { sql: '(user1_id = ? OR user2_id = ?)', params: [uid, uid] };
     case 'messages': {
       if (op === 'insert') return null; // 由 enforceInsertOwner 校验会话归属 + 发送者
       const sql =
-        'conversation_id IN (SELECT id FROM conversations WHERE user1_id = $1 OR user2_id = $1)';
-      return { sql, params: [uid] };
+        'conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?)';
+      return { sql, params: [uid, uid] };
     }
     case 'conversation_deletes':
     case 'message_deletes':
@@ -36,7 +36,7 @@ export function ownershipWhere(
     case 'login_events':
     case 'user_location_history':
     case 'user_we_run_steps':
-      return { sql: 'user_id = $1', params: [uid] };
+      return { sql: 'user_id = ?', params: [uid] };
     default:
       return null;
   }
@@ -74,8 +74,8 @@ export async function enforceInsertOwner(
       v.sender_id = uid; // 发送者必须是本人
       // 校验会话确实属于本人
       const { rows } = await query<{ id: string }>(
-        'SELECT id FROM conversations WHERE id = $1 AND (user1_id = $2 OR user2_id = $2) LIMIT 1',
-        [v.conversation_id, uid],
+        'SELECT id FROM conversations WHERE id = ? AND (user1_id = ? OR user2_id = ?) LIMIT 1',
+        [v.conversation_id, uid, uid],
       );
       if (!rows[0]) throw new Error('FORBIDDEN: 会话不存在或不属于你');
       break;

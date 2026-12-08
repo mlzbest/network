@@ -28,9 +28,15 @@ const DEV_VARS = join(ROOT, '.dev.vars');
 const VPS_ENV = join(ROOT, '..', '.env');
 const primaryEnv = vps ? VPS_ENV : DEV_VARS;
 const fallbackEnv = vps ? DEV_VARS : VPS_ENV;
-const modeLabel = workers
-  ? 'Cloudflare Workers Free + Hyperdrive + R2'
-  : vps ? 'VPS + 外部 Postgres' : 'Cloudflare Containers';
+// Workers + wrangler.workers.jsonc 含 d1_databases → D1 通道（SQLite，零外部依赖）。
+const workersCfgText = workers ? readFileSync(join(ROOT, 'wrangler.workers.jsonc'), 'utf8') : '';
+const d1Match = workersCfgText.match(/"database_name"\s*:\s*"([^"]+)"/);
+const d1Mode = workers && !!d1Match;
+const modeLabel = d1Mode
+  ? 'Cloudflare Workers Free + D1（SQLite）+ R2'
+  : workers
+    ? 'Cloudflare Workers Free + Hyperdrive + R2'
+    : vps ? 'VPS + 外部 Postgres' : 'Cloudflare Containers';
 
 const token = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
 let aid = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -112,25 +118,32 @@ if (!aid) aid = accounts.result?.[0]?.id || '';
 ok(`Token 可用，Account ID ${aid.slice(0, 8)}…${aid.slice(-4)}`);
 
 // ── 2. 订阅 ────────────────────────────────────────────────────────────────
-console.log(`\n[2] ${workers ? 'Workers Free 与 Hyperdrive 配置' : vps ? '订阅' : '订阅（Containers 硬性要求）'}`);
+console.log(`\n[2] ${d1Mode ? 'D1（SQLite）数据库绑定' : workers ? 'Workers Free 与 Hyperdrive 配置' : vps ? '订阅' : '订阅（Containers 硬性要求）'}`);
 if (vps) {
   ok('VPS 模式不需要 Workers Paid（无 Workers 订阅费）');
 } else if (workers) {
-  ok('Workers Free 即可：10 万请求/天 + Hyperdrive 10 万查询/天，无订阅费');
-  const cfg = await cf(`/accounts/${aid}/hyperdrive/configs`);
-  const list = Array.isArray(cfg.result) ? cfg.result : (cfg.result?.configs || []);
-  if (cfg.success && list.length) {
-    ok(`Hyperdrive 配置 ${list.length} 个：${list.map((c) => c.name).join(', ')}`);
+  if (d1Match) {
+    ok(`D1 通道：数据库 ${d1Match[1]}（wrangler 绑定提供，无需外部连接串）`);
+    const d1 = await cf(`/accounts/${aid}/d1/database/${d1Match[1]}`);
+    if (d1.success) ok('D1 数据库已存在');
+    else {
+      warn('D1 数据库不存在，先执行 wrangler d1 create <name>');
+      deployGaps.push('D1 数据库');
+    }
   } else {
-    warn('尚无 Hyperdrive 配置：填 DATABASE_URL 后执行 npm run provision-hyperdrive');
-    deployGaps.push('Hyperdrive 配置');
-  }
-  const wranglerText = readFileSync(join(ROOT, 'wrangler.workers.jsonc'), 'utf8');
-  if (wranglerText.includes('00000000000000000000000000000000')) {
-    warn('wrangler.workers.jsonc 仍是占位 Hyperdrive id（本地 dev 可用，部署前必须替换为真实 id）');
-    deployGaps.push('Hyperdrive 真实 id');
-  } else {
-    ok('wrangler.workers.jsonc 已绑定真实 Hyperdrive id');
+    ok('Workers Free 即可：10 万请求/天 + Hyperdrive 10 万查询/天，无订阅费');
+    const cfg = await cf(`/accounts/${aid}/hyperdrive/configs`);
+    const list = Array.isArray(cfg.result) ? cfg.result : (cfg.result?.configs || []);
+    if (cfg.success && list.length) {
+      ok(`Hyperdrive 配置 ${list.length} 个：${list.map((c) => c.name).join(', ')}`);
+    } else {
+      warn('尚无 Hyperdrive 配置：填 DATABASE_URL 后执行 npm run provision-hyperdrive');
+      deployGaps.push('Hyperdrive 配置');
+    }
+    if (wranglerText.includes('00000000000000000000000000000000')) {
+      warn('wrangler.workers.jsonc 仍是占位 Hyperdrive id（本地 dev 可用，部署前必须替换为真实 id）');
+      deployGaps.push('Hyperdrive 真实 id');
+    }
   }
 } else {
   const subs = await cf(`/accounts/${aid}/subscriptions`);
@@ -222,7 +235,7 @@ ok(`已填 ${filled.length}/${SECRET_KEYS.length}：${filled.join(', ') || '(无
 if (missing.length) block(`未填或仍是模板占位值：${missing.join(', ')}`);
 const jwt = isSet(env.JWT_SECRET) ? env.JWT_SECRET : '';
 if (jwt && jwt.length < 16) block('JWT_SECRET 少于 16 位');
-if (workers && !isSet(env.DATABASE_URL)) {
+if (workers && !d1Mode && !isSet(env.DATABASE_URL)) {
   warn('DATABASE_URL 未配置：Worker Secret 不需要它，但 provision-hyperdrive / bootstrap-db 需要');
   deployGaps.push('DATABASE_URL');
 }
@@ -239,30 +252,36 @@ if (vps && isSet(env.DATABASE_URL)) {
   }
 }
 
-// ── 7. 外部 Postgres 连通性 ────────────────────────────────────────────────
-console.log('\n[7] 外部 Postgres 连通性');
-const dbUrl = isSet(env.DATABASE_URL) ? env.DATABASE_URL : process.env.DATABASE_URL;
-if (!dbUrl) {
-  warn('未配置 DATABASE_URL，跳过连通性测试');
+// ── 7. 数据库连通性 ─────────────────────────────────────────────────────────
+console.log('\n[7] 数据库连通性');
+if (d1Mode) {
+  ok('D1 通道：数据库由 wrangler 绑定注入 Worker，无外部 Postgres，跳过连通性测试');
 } else {
-  try {
-    // 复用 backend 已安装的 pg（CJS 包），不额外引入数据库依赖。
-    const require = createRequire(join(ROOT, '..', '..', 'backend', 'package.json'));
-    const pg = require('pg');
-    const host = new URL(dbUrl).host;
-    const client = new pg.Client({ connectionString: dbUrl, connectionTimeoutMillis: 8000 });
-    await client.connect();
-    const { rows } = await client.query('select current_database() as db, version() as v');
-    await client.end();
-    ok(`可连接 ${host}，database=${rows[0].db}，${String(rows[0].v).split(',')[0]}`);
-  } catch (e) {
-    block(`Postgres 连接失败：${e?.message || String(e)}`);
+  const dbUrl = isSet(env.DATABASE_URL) ? env.DATABASE_URL : process.env.DATABASE_URL;
+  if (!dbUrl) {
+    warn('未配置 DATABASE_URL，跳过连通性测试');
+  } else {
+    try {
+      // 复用 backend 已安装的 pg（CJS 包），不额外引入数据库依赖。
+      const require = createRequire(join(ROOT, '..', '..', 'backend', 'package.json'));
+      const pg = require('pg');
+      const host = new URL(dbUrl).host;
+      const client = new pg.Client({ connectionString: dbUrl, connectionTimeoutMillis: 8000 });
+      await client.connect();
+      const { rows } = await client.query('select current_database() as db, version() as v');
+      await client.end();
+      ok(`可连接 ${host}，database=${rows[0].db}，${String(rows[0].v).split(',')[0]}`);
+    } catch (e) {
+      block(`Postgres 连接失败：${e?.message || String(e)}`);
+    }
   }
 }
 
 if (blockers === 0 && deployGaps.length) {
   console.log(`\n=== 预检结束：基础检查通过，但生产部署仍有 ${deployGaps.length} 项待补：${deployGaps.join('、')} ===\n`);
-  console.log('       先执行 npm run provision-hyperdrive 再重新预检；不要直接 wrangler deploy。\n');
+  console.log(d1Mode
+    ? '       先执行 node scripts/bootstrap-db.mjs 完成 D1 建表再重新预检；不要直接 wrangler deploy。\n'
+    : '       先执行 npm run provision-hyperdrive 再重新预检；不要直接 wrangler deploy。\n');
   process.exit(3);
 }
 console.log(`\n=== 预检结束：${blockers === 0 ? '全部就绪，可以部署' : `${blockers} 项阻塞`} ===\n`);

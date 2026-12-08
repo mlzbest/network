@@ -58,9 +58,53 @@ export async function dataRouter(app: FastifyInstance) {
     const { name, params } = (req.body ?? {}) as { name?: string; params?: Record<string, unknown> };
 
     if (name === 'get_conversation_summaries') {
+      // Postgres 版用 LATERAL + 函数；D1（SQLite）无 plpgsql，改写为等价标量子查询
       const { rows } = await query(
-        'SELECT * FROM get_conversation_summaries($1)',
-        [user.uid],
+        `SELECT
+           c.id AS conversation_id,
+           (SELECT count(*) FROM messages m
+              WHERE m.conversation_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+           ) AS visible_count,
+           (SELECT count(*) FROM messages m
+              WHERE m.conversation_id = c.id AND m.sender_id <> ?
+                AND m.read_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+           ) AS unread_count,
+           (SELECT m.revoked_at IS NOT NULL FROM messages m
+              WHERE m.conversation_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+              ORDER BY m.created_at DESC LIMIT 1
+           ) AS last_visible_revoked,
+           (SELECT m.content FROM messages m
+              WHERE m.conversation_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+              ORDER BY m.created_at DESC LIMIT 1
+           ) AS last_visible_content,
+           (SELECT m.content_type FROM messages m
+              WHERE m.conversation_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+              ORDER BY m.created_at DESC LIMIT 1
+           ) AS last_visible_content_type,
+           (SELECT m.media_url FROM messages m
+              WHERE m.conversation_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM message_deletes md
+                  WHERE md.message_id = m.id AND md.user_id = ?)
+              ORDER BY m.created_at DESC LIMIT 1
+           ) AS last_visible_media_url
+         FROM conversations c
+         WHERE (c.user1_id = ? OR c.user2_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM conversation_deletes cd
+              WHERE cd.conversation_id = c.id AND cd.user_id = ?)
+         ORDER BY c.last_message_at DESC, c.created_at DESC`,
+        // 每个 ? 按出现顺序消耗一个参数，全部是当前用户 uid；
+        // 占位符共 10 个（6 个 message_deletes + 1 个 sender_id + 2 个会话归属 + 1 个会话删除）
+        Array(10).fill(user.uid),
       );
       return reply.send({ data: rows, error: null });
     }
@@ -71,16 +115,32 @@ export async function dataRouter(app: FastifyInstance) {
       // 先写入当前用户的软删除标记（等价原 SECURITY DEFINER 前置步骤）
       await query(
         `INSERT INTO conversation_deletes (user_id, conversation_id)
-         VALUES ($1, $2)
+         VALUES (?, ?)
          ON CONFLICT (user_id, conversation_id) DO NOTHING`,
         [user.uid, convId],
       );
-      const { rows } = await query<{ purge_conversation_if_both_deleted: boolean }>(
-        'SELECT purge_conversation_if_both_deleted($1) AS purge_conversation_if_both_deleted',
+      // SQLite 无 plpgsql：函数体改写为应用层判定 + 级联删除
+      const conv = await query<{ user1_id: string; user2_id: string }>(
+        'SELECT user1_id, user2_id FROM conversations WHERE id = ?',
         [convId],
       );
-      const purged = rows[0]?.purge_conversation_if_both_deleted ?? false;
-      if (purged) broadcastChange('conversations', 'DELETE', null, { id: convId });
+      const convRow = conv.rows[0];
+      if (!convRow) return reply.send({ data: false, error: null });
+      const d1 = await query(
+        'SELECT EXISTS(SELECT 1 FROM conversation_deletes WHERE conversation_id = ? AND user_id = ?) AS d',
+        [convId, convRow.user1_id],
+      );
+      const d2 = await query(
+        'SELECT EXISTS(SELECT 1 FROM conversation_deletes WHERE conversation_id = ? AND user_id = ?) AS d',
+        [convId, convRow.user2_id],
+      );
+      const purged = Boolean(d1.rows[0]?.d) && Boolean(d2.rows[0]?.d);
+      if (purged) {
+        await query('DELETE FROM messages WHERE conversation_id = ?', [convId]);
+        await query('DELETE FROM conversation_deletes WHERE conversation_id = ?', [convId]);
+        await query('DELETE FROM conversations WHERE id = ?', [convId]);
+        broadcastChange('conversations', 'DELETE', null, { id: convId });
+      }
       return reply.send({ data: purged, error: null });
     }
 

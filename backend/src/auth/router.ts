@@ -34,15 +34,15 @@ function issueSession(p: ProfileRow) {
 
 async function resolveProfileByIdentifier(identifier: string): Promise<ProfileRow | null> {
   const { rows } = await query<ProfileRow>(
-    'SELECT id, username, email, password_hash FROM profiles WHERE email = $1 OR username = $1 LIMIT 1',
-    [identifier],
+    'SELECT id, username, email, password_hash FROM profiles WHERE email = ? OR username = ? LIMIT 1',
+    [identifier, identifier],
   );
   if (rows[0]) return rows[0];
   // 占位邮箱回落：{username}@meoo.local → 按 username 查
   if (identifier.endsWith(PLACEHOLDER_SUFFIX)) {
     const username = identifier.slice(0, -PLACEHOLDER_SUFFIX.length);
     const r2 = await query<ProfileRow>(
-      'SELECT id, username, email, password_hash FROM profiles WHERE username = $1 LIMIT 1',
+      'SELECT id, username, email, password_hash FROM profiles WHERE username = ? LIMIT 1',
       [username],
     );
     return r2.rows[0] ?? null;
@@ -68,7 +68,7 @@ export async function authRouter(app: FastifyInstance) {
       return reply.code(400).send({ error: '密码至少 6 位' });
     }
     const normalizedEmail = email?.trim() || `${username}${PLACEHOLDER_SUFFIX}`;
-    const exists = await query('SELECT id FROM profiles WHERE username = $1 OR email = $2', [
+    const exists = await query('SELECT id FROM profiles WHERE username = ? OR email = ?', [
       username,
       normalizedEmail,
     ]);
@@ -79,7 +79,7 @@ export async function authRouter(app: FastifyInstance) {
     const id = randomUUID();
     await query(
       `INSERT INTO profiles (id, username, email, password_hash, created_at)
-       VALUES ($1, $2, $3, $4, now())`,
+       VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
       [id, username, normalizedEmail, passwordHash],
     );
     const profile: ProfileRow = {
@@ -106,7 +106,7 @@ export async function authRouter(app: FastifyInstance) {
       return reply.code(401).send({ error: '账号或密码错误' });
     }
     // 顺带刷新 last_login_at（非阻塞，失败不影响登录）
-    query('UPDATE profiles SET last_login_at = now() WHERE id = $1', [profile.id]).catch(() => {});
+    query('UPDATE profiles SET last_login_at = strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\') WHERE id = ?', [profile.id]).catch(() => {});
     return reply.send({ data: issueSession(profile) });
   });
 
@@ -115,7 +115,7 @@ export async function authRouter(app: FastifyInstance) {
     const user = parseBearer(req);
     if (!user) return reply.send({ data: { session: null } });
     const { rows } = await query<ProfileRow>(
-      'SELECT id, username, email, password_hash FROM profiles WHERE id = $1',
+      'SELECT id, username, email, password_hash FROM profiles WHERE id = ?',
       [user.uid],
     );
     if (!rows[0]) return reply.send({ data: { session: null } });
@@ -127,7 +127,7 @@ export async function authRouter(app: FastifyInstance) {
     const user = parseBearer(req);
     if (!user) return reply.code(401).send({ error: '未授权' });
     const { rows } = await query<ProfileRow>(
-      'SELECT id, username, email, password_hash FROM profiles WHERE id = $1',
+      'SELECT id, username, email, password_hash FROM profiles WHERE id = ?',
       [user.uid],
     );
     if (!rows[0]) return reply.code(401).send({ error: '用户不存在' });
@@ -143,7 +143,7 @@ export async function authRouter(app: FastifyInstance) {
       return reply.code(400).send({ error: '密码至少 6 位' });
     }
     const hash = await hashPassword(password);
-    await query('UPDATE profiles SET password_hash = $1 WHERE id = $2', [hash, user.uid]);
+    await query('UPDATE profiles SET password_hash = ? WHERE id = ?', [hash, user.uid]);
     return reply.send({ data: { user: { id: user.uid } } });
   });
 

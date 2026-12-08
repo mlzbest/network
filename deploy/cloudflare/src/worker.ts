@@ -2,8 +2,8 @@
  * 检测网络 · Cloudflare Workers Free 入口（无容器、无 Workers Paid）
  *
  * 链路：
- *   小程序/H5 → Custom Domain → Worker → app.inject() → backend/dist/server.js
- *                                      ↘ Hyperdrive → 外部 Postgres（Supabase 免费层）
+ *   小程序/H5 → Custom Domain → Worker → app.inject() → backend/dist/http/worker-app.js
+ *                                      ↘ D1 绑定（SQLite 数据库，同账户零外部依赖）
  *                                      ↘ R2 REST（SigV4，复用 backend/src/storage/r2.ts）
  *
  * 与 Containers 入口（src/index.ts）互斥：同一个 custom domain 只能绑一个 Worker。
@@ -12,22 +12,28 @@
  *   1. Workers 没有长驻端口，Fastify 不能 listen()；用 app.inject() 把 Request/Response
  *      翻译成内存请求，路由、鉴权、数据层代码零改动复用。
  *   2. env.ts 顶层解析环境变量，静态 import 会早于 bindings 注入 → 必须动态 import，
- *      并在 import 之前把标量 bindings 与 Hyperdrive 连接串写入 globalThis。
- *   3. pg.Pool 是跨请求长连接池，Workers 不适用 → pool.ts 检测 __DETECT_DB_URL__
- *      后改为「每请求 new Client()」，真实连接池由 Hyperdrive 在边缘侧维护。
+ *      并在 import 之前把标量 bindings 与 D1 绑定写入 globalThis。
+ *   3. pool.ts 检测 __DETECT_D1__ 后走 D1 prepare/bind；未注入时回落 pg.Pool
+ *      （Node / VPS / 本地 PGlite 路径）。
  */
 
-interface HyperdriveBinding {
-  connectionString: string;
-  host?: string;
-  port?: number;
-  user?: string;
-  password?: string;
-  database?: string;
+/** D1 绑定的最小结构（避免依赖 @cloudflare/workers-types） */
+interface D1Statement {
+  bind(...params: unknown[]): D1Statement;
+  // D1 .all() 实际返回 { results, success, meta }（不是 { rows }）。
+  all(): Promise<{ results?: unknown[]; rows?: unknown[]; success: boolean; meta: { changes: number } }>;
+  run(): Promise<{ success: boolean; meta: { changes: number; last_row_id: number } }>;
+}
+interface D1Database {
+  prepare(sql: string): D1Statement;
+  batch(statements: { sql: string; params: unknown[] }[]): Promise<unknown[]>;
 }
 
 export interface Env {
-  HYPERDRIVE: HyperdriveBinding;
+  /** D1 数据库绑定（Workers Free 主路径） */
+  DB?: D1Database;
+  /** 旧 Hyperdrive 路径（保留兼容，未配置 D1 时使用） */
+  HYPERDRIVE?: { connectionString: string };
 
   // secrets（wrangler secret put / .dev.vars）
   JWT_SECRET: string;
@@ -101,13 +107,18 @@ async function getApp(env: Env): Promise<InjectApp> {
       const value = (env as unknown as Record<string, unknown>)[key];
       if (typeof value === 'string' && value !== '') injected[key] = value;
     }
-    // Worker 无持久盘，本地存储分支必须关闭；数据库改由 Hyperdrive 提供。
+    // Worker 无持久盘，本地存储分支必须关闭；数据库由 D1 绑定提供。
     injected.STORAGE_DRIVER = 'r2';
-    injected.DATABASE_URL = env.HYPERDRIVE.connectionString;
     injected.PORT = '4000';
 
     (globalThis as Record<string, unknown>).__DETECT_ENV__ = injected;
-    (globalThis as Record<string, unknown>).__DETECT_DB_URL__ = env.HYPERDRIVE.connectionString;
+    // D1 绑定优先；未配置时回落 Hyperdrive 连接串（旧路径兼容）
+    if (env.DB) {
+      (globalThis as Record<string, unknown>).__DETECT_D1__ = env.DB;
+    } else if (env.HYPERDRIVE?.connectionString) {
+      (globalThis as Record<string, unknown>).__DETECT_DB_URL__ = env.HYPERDRIVE.connectionString;
+      injected.DATABASE_URL = env.HYPERDRIVE.connectionString;
+    }
 
     // Fastify 4 的 find-my-way 使用 new Function()，Workers 禁用动态代码求值，
     // 因此这里加载轻量路由层（与 Node 入口共享同一批业务 handler）。

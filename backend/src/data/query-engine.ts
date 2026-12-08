@@ -39,6 +39,10 @@ const SIMPLE_OP: Record<string, string> = {
   lt: '<',
   lte: '<=',
   like: 'LIKE',
+  // 大小写语义在两侧方言不同，必须显式区分：
+  //   PG：LIKE 区分大小写、ILIKE 不区分；SQLite：LIKE 对 ASCII 默认不区分。
+  // builder 统一发 ILIKE（语义=不区分大小写），由 pool.ts 按通道翻译：
+  //   D1 通道 ILIKE→LIKE（SQLite 无 ILIKE 关键字）；PG 通道 ILIKE 原样。
   ilike: 'ILIKE',
 };
 
@@ -49,7 +53,8 @@ class Builder {
   next(value: unknown): string {
     this.idx += 1;
     this.params.push(value);
-    return `$${this.idx}`;
+    // SQLite/D1 用 ? 占位符；参数顺序与 PG 路径一致（ownership 谓词先占用第 1 位）
+    return '?';
   }
 
   get length() {
@@ -156,9 +161,9 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
 
   try {
     if (op === 'select') {
-      // ownershipWhere 返回的谓词固定以 $1 引用当前用户，因此必须在任何
-      // 过滤参数之前占用 $1，否则 $1 会被第一个 filter 值抢占（越权）或空缺（报错）。
-      if (ownership) b.next(uid);
+      // ownershipWhere 返回的谓词固定以 ? 引用当前用户，因此必须在任何
+      // 过滤参数之前占用 ?，否则 ? 会被第一个 filter 值抢占（越权）或空缺（报错）。
+      if (ownership) for (const p of ownership.params) b.next(p);
       const cols = spec.columns && spec.columns.trim() !== '*' ? spec.columns : '*';
       let sql = `SELECT ${cols} FROM ${table}`;
       const where: string[] = [];
@@ -205,14 +210,14 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
     }
 
     if (op === 'update') {
-      // 同 select：先占用 $1 供 ownership 谓词使用，再生成 SET 参数
-      if (ownership) b.next(uid);
       const values = spec.values ?? {};
       const setCols = Object.keys(values);
       if (setCols.length === 0) {
         return { data: null, error: { message: 'update 至少需要一个字段' } };
       }
+      // 参数消费顺序必须与 SQL 文本顺序一致：SET 的 ? 在前，ownership/过滤在后
       const sets = setCols.map((c) => `${c} = ${b.next((values as any)[c])}`);
+      if (ownership) for (const p of ownership.params) b.next(p);
       let sql = `UPDATE ${table} SET ${sets.join(', ')}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
@@ -224,8 +229,8 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
     }
 
     if (op === 'delete') {
-      // 同 select：先占用 $1 供 ownership 谓词使用
-      if (ownership) b.next(uid);
+      // 同 select：先占用 ? 供 ownership 谓词使用
+      if (ownership) for (const p of ownership.params) b.next(p);
       let sql = `DELETE FROM ${table}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);

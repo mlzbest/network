@@ -15,7 +15,7 @@ const positiveInt = (def: number) =>
 
 const schema = z
   .object({
-    DATABASE_URL: z.string().min(1),
+    DATABASE_URL: z.string().optional(),
     JWT_SECRET: z.string().min(16, 'JWT_SECRET 至少 16 位'),
     JWT_EXPIRES_IN: z.string().default('30d'),
     PORT: z.coerce.number().default(4000),
@@ -119,6 +119,15 @@ const parsed = schema.safeParse(source);
 if (!parsed.success) {
   console.error('[env] 环境变量校验失败：', parsed.error.flatten().fieldErrors);
   throw new Error('env validation failed');
+}
+
+// 数据库通道二选一：Workers 注入 D1 绑定（__DETECT_D1__），或提供 DATABASE_URL
+// （Node / VPS / PGlite 本地路径）。两者皆无则无法建库连接。
+const hasD1 = Boolean((globalThis as Record<string, unknown>).__DETECT_D1__);
+if (!hasD1 && !String(parsed.data.DATABASE_URL || '').trim()) {
+  console.error('[env] 缺少数据库连接：Workers 路径需注入 D1 绑定，'
+    + 'Node 路径需设置 DATABASE_URL');
+  throw new Error('env validation failed: no database channel');
 }
 
 export const env = parsed.data;

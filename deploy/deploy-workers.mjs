@@ -101,24 +101,54 @@ async function readDbUrlFromArgs() {
   return url ? { url, fromArg: false } : null;
 }
 
+function hasD1Binding() {
+  const cfg = join(CF, 'wrangler.workers.jsonc');
+  if (!existsSync(cfg)) return false;
+  // 只剥离行首/空白后的 //，避免把 "https://…" 的 // 误当注释。
+  const raw = readFileSync(cfg, 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/,\s*}/g, '}');
+  try {
+    const cfgJson = JSON.parse(raw);
+    return Array.isArray(cfgJson.d1_databases) && cfgJson.d1_databases.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const got = await readDbUrlFromArgs();
-  if (!got) {
-    console.error('[deploy-workers] 未提供 DATABASE_URL。用法：DATABASE_URL=<uri> node deploy/deploy-workers.mjs 或 --db-url <uri>');
+  // D1 通道不需要连接串（数据库绑定在 wrangler 配置里）；PG 通道必须有。
+  if (!hasD1Binding() && !got) {
+    console.error('[deploy-workers] 未提供 DATABASE_URL，且 wrangler.workers.jsonc 无 D1 绑定。'
+      + '用法：DATABASE_URL=<uri> node deploy/deploy-workers.mjs 或 --db-url <uri>');
     process.exit(2);
   }
-  const err = validateDbUrl(got.url);
-  if (err) {
-    console.error(`[deploy-workers] DATABASE_URL 校验失败：${err}`);
-    process.exit(2);
+  if (got) {
+    const err = validateDbUrl(got.url);
+    if (err) {
+      console.error(`[deploy-workers] DATABASE_URL 校验失败：${err}`);
+      process.exit(2);
+    }
+    console.log('[deploy-workers] DATABASE_URL 校验通过（值不回显）');
+  } else {
+    console.log('[deploy-workers] D1 通道：数据库由 wrangler 绑定提供，跳过 DATABASE_URL');
   }
-  console.log('[deploy-workers] DATABASE_URL 校验通过（值不回显）');
 
-  step('写入 .dev.vars', () => { writeDevVars(got.url); return { status: 0 }; });
+  step('写入 .dev.vars', () => { if (got) writeDevVars(got.url); return { status: 0 }; });
   step('preflight --workers', () => runCmd('node', ['scripts/preflight.mjs', '--workers'], { cwd: CF }));
-  step('provision-hyperdrive', () => runCmd('node', ['scripts/provision-hyperdrive.mjs'], { cwd: CF }));
+  if (!hasD1Binding()) {
+    step('provision-hyperdrive', () => runCmd('node', ['scripts/provision-hyperdrive.mjs'], { cwd: CF }));
+  } else {
+    console.log('\n── D1 通道：跳过 provision-hyperdrive ──');
+  }
   step('put-secrets --workers', () => runCmd('node', ['scripts/put-secrets.mjs', '--workers'], { cwd: CF }));
-  step('deploy:workers', () => runCmd('node', ['../../node_modules/wrangler/bin/wrangler.js', 'deploy', '-c', 'wrangler.workers.jsonc'], { cwd: CF }));
+  step('deploy:workers', () => {
+    // wrangler 实际安装在 deploy/cloudflare/node_modules（repo 根没有）；
+    // 优先本地，回落 repo 根，两处都没有则直接走 PATH 的 wrangler。
+    const local = join(CF, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+    const root = join(HERE, '..', 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+    const wranglerBin = existsSync(local) ? local : existsSync(root) ? root : 'wrangler';
+    return runCmd('node', [wranglerBin, 'deploy', '-c', 'wrangler.workers.jsonc'], { cwd: CF });
+  });
   step('bootstrap-db', () => runCmd('node', ['scripts/bootstrap-db.mjs'], { cwd: CF }));
   step('实测 /api/health', () => {
     const r = spawnSync(process.execPath, ['-e',
@@ -132,7 +162,7 @@ async function main() {
   step('switch-backend selfhost', () => runCmd('node', ['switch-backend.mjs', 'selfhost'], { cwd: HERE }));
 
   for (const s of steps) runStep(s);
-  console.log('\n[deploy-workers] 全部完成。api.maolizheng.xyz 已上线 selfhost 后端；前端 .env 已切换。');
+  console.log('\n[deploy-workers] 全部完成。api.maolizheng.xyz 已上线 selfhost 后端（D1）；前端 .env 已切换。');
   console.log('[deploy-workers] 下一步：重新构建小程序（pnpm build:weapp）并上传发布；微信合法域名另走 wechat-domain 脚本。');
 }
 
