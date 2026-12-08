@@ -19,8 +19,8 @@ import { createRequire } from 'node:module';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const API = 'https://api.cloudflare.com/client/v4';
-const ZONE_NAME = 'maolizheng.xyz';
-const DOMAIN = 'api.maolizheng.xyz';
+const ZONE_NAME = 'maolizheng.asia';
+const DOMAIN = 'api.maolizheng.asia';
 
 const vps = process.argv.includes('--vps');
 const workers = process.argv.includes('--workers');

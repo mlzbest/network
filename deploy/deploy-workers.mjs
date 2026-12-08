@@ -35,7 +35,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CF = join(HERE, 'cloudflare');
 const DEV_VARS = join(CF, '.dev.vars');
 const WRANGLER_CFG = join(CF, 'wrangler.workers.jsonc');
-const PUBLIC_HEALTH = 'https://api.maolizheng.xyz/api/health';
+const PUBLIC_HEALTH = 'https://api.maolizheng.asia/api/health';
 
 const steps = [];
 

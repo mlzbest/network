@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const DEFAULT_FILES = ['.env', '.env.miniprogram'];
-const DEFAULT_API_BASE = 'https://api.maolizheng.xyz';
+const DEFAULT_API_BASE = 'https://api.maolizheng.asia';
 const resolveFile = (rel) => (isAbsolute(rel) ? rel : join(ROOT, rel));
 
 const argv = process.argv.slice(2);

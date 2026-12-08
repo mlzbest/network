@@ -27,15 +27,16 @@
     "TZ": "Asia/Shanghai",
     "CORS_ORIGINS": "*",
     "JWT_EXPIRES_IN": "30d",
-    "PUBLIC_BASE_URL": "https://api.maolizheng.xyz",
+    "PUBLIC_BASE_URL": "https://api.maolizheng.asia",
     "STORAGE_DRIVER": "r2",
     "R2_REGION": "auto",
     "R2_TIMEOUT_MS": "15000"
   },
 
   // 小程序 request 合法域名要求可备案的自定义域，workers.dev 不能用于生产。
-  // 部署前确认此域名没有绑到 Containers Worker（wrangler.jsonc）。
+  // maolizheng.asia 已 ICP 备案（微信合法域名合规）；api 子域由 wrangler deploy
+  // 自动创建 DNS + Custom Domain 绑定。
   "routes": [
-    { "pattern": "api.maolizheng.xyz", "custom_domain": true }
+    { "pattern": "api.maolizheng.asia", "custom_domain": true }
   ]
 }

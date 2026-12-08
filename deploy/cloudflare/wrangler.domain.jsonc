@@ -11,12 +11,12 @@
   "workers_dev": false,
 
   "vars": {
-    "PUBLIC_BASE_URL": "https://api.maolizheng.xyz"
+    "PUBLIC_BASE_URL": "https://api.maolizheng.asia"
   },
 
   // wrangler deploy 会自动创建 DNS 记录 + Custom Domain 绑定，并套用 Zone 级
   // Universal SSL 证书（SAN 已含 *.maolizheng.xyz）。
   "routes": [
-    { "pattern": "api.maolizheng.xyz", "custom_domain": true }
+    { "pattern": "api.maolizheng.asia", "custom_domain": true }
   ]
 }

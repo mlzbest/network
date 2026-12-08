@@ -45,7 +45,7 @@
     "NODE_ENV": "production",
     "CORS_ORIGINS": "*",
     "JWT_EXPIRES_IN": "30d",
-    "PUBLIC_BASE_URL": "https://api.maolizheng.xyz",
+    "PUBLIC_BASE_URL": "https://api.maolizheng.asia",
     // 容器磁盘全临时，文件必须落到 R2。
     "STORAGE_DRIVER": "r2",
     "R2_REGION": "auto",
@@ -60,6 +60,6 @@
   // 小程序 request 合法域名要求可备案的自定义域，workers.dev 不能用于生产。
   // 首次部署若该主机名已有 CNAME，请先清理再启用（见 README「自定义域」）。
   "routes": [
-    { "pattern": "api.maolizheng.xyz", "custom_domain": true }
+    { "pattern": "api.maolizheng.asia", "custom_domain": true }
   ]
 }

@@ -25,7 +25,7 @@ socket / udp / tcp 三类无需配置——本项目 selfhost 后端不使用 We
 | 小程序 AppID | `wx24a39e0a660ee585` |
 | 接口 | `POST https://api.weixin.qq.com/wxa/modify_domain_directly` |
 | 操作 | `action=add`（**追加**；严禁使用 `set` 覆盖） |
-| 目标域名 | `https://api.maolizheng.xyz` |
+| 目标域名 | `https://api.maolizheng.asia` |
 | 需追加到的分类 | `requestdomain`、`uploaddomain`、`downloaddomain`（**三类都要**） |
 | 其余三类 | `wsrequestdomain` / `udpdomain` / `tcpdomain` 传空数组 `[]` |
 
@@ -38,14 +38,14 @@ socket / udp / tcp 三类无需配置——本项目 selfhost 后端不使用 We
 | `downloaddomain` | `wx.downloadFile`、网络图片 | `src/lib/file-message.ts` 与 `src/pages/profile/index.tsx` 明确调用 `Taro.downloadFile`；官方《网络》文档把「https 图片无法加载」归入同一套域名/证书检查流程 |
 
 后端把业务 API 与对象存储放在**同一个域名**下
-（`PUBLIC_BASE_URL=https://api.maolizheng.xyz`，未配置 `R2_PUBLIC_URL` 直出），
+（`PUBLIC_BASE_URL=https://api.maolizheng.asia`，未配置 `R2_PUBLIC_URL` 直出），
 因此三类填的是同一个值。若漏配 `downloaddomain`，头像、图片消息与文件预览在
 正式版将全部失败——开发者工具勾选「不校验合法域名」时不会暴露该问题。
 
-域名写法必须严格为 `https://api.maolizheng.xyz`：带 `https://` 前缀、
+域名写法必须严格为 `https://api.maolizheng.asia`：带 `https://` 前缀、
 **不带端口**（连 `:443` 也不能带）、不带路径、不是 IP、不是父域名。
 
-需求方侧端点当前已就绪：`https://api.maolizheng.xyz` 已绑定 Cloudflare
+需求方侧端点当前已就绪：`https://api.maolizheng.asia` 已绑定 Cloudflare
 Workers Custom Domain，实测 HTTPS `200`、证书由受信 CA 签发、SAN 明确包含
 该主机名、TLS 1.2 / 1.3 可用。
 
@@ -108,7 +108,7 @@ curl -sS -X POST "https://api.weixin.qq.com/wxa/modify_domain_directly?access_to
 # 步骤 2 · 追加域名到三类（action=add，不是 set）
 curl -sS -X POST "https://api.weixin.qq.com/wxa/modify_domain_directly?access_token=$WX_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"action":"add","requestdomain":["https://api.maolizheng.xyz"],"wsrequestdomain":[],"uploaddomain":["https://api.maolizheng.xyz"],"downloaddomain":["https://api.maolizheng.xyz"],"udpdomain":[],"tcpdomain":[]}'
+  -d '{"action":"add","requestdomain":["https://api.maolizheng.asia"],"wsrequestdomain":[],"uploaddomain":["https://api.maolizheng.asia"],"downloaddomain":["https://api.maolizheng.asia"],"udpdomain":[],"tcpdomain":[]}'
 
 # 步骤 3 · 查询「发布后真正生效」的域名列表（POST body 不能为空，必须传 {}）
 curl -sS -X POST "https://api.weixin.qq.com/wxa/get_effective_domain?access_token=$WX_TOKEN" \
@@ -147,7 +147,7 @@ JSON（可直接回传/存档），人类日志走 stderr，凭证仅显示尾�
 
 1. 步骤 2 返回 `{"errcode":0,"errmsg":"ok"}`；
 2. 步骤 3 的 `direct_domain` 中 **`requestdomain`、`uploaddomain`、
-   `downloaddomain` 三类都包含** `https://api.maolizheng.xyz`；
+   `downloaddomain` 三类都包含** `https://api.maolizheng.asia`；
 3. **方式二配置的域名需发布上线后才真正生效**：发布后
    `effective_domain` 的三类同样都应包含该域名。发布前请务必先看
    `effective_domain`，确认无误再发布代码。
@@ -194,7 +194,7 @@ JSON（可直接回传/存档），人类日志走 stderr，凭证仅显示尾�
 ## 8. 若贵方只支持方式一（备选）
 
 先由贵方用 `component_access_token` 调
-`cgi-bin/component/modify_wxa_server_domain` 把 `api.maolizheng.xyz`
+`cgi-bin/component/modify_wxa_server_domain` 把 `api.maolizheng.asia`
 登记到第三方平台「小程序服务器域名」，再调
 `POST /wxa/modify_domain` 执行 `action=add`。
 

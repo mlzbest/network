@@ -48,7 +48,7 @@
  */
 
 const DEFAULT_BASE = 'https://api.weixin.qq.com';
-const DEFAULT_DOMAIN = 'https://api.maolizheng.xyz';
+const DEFAULT_DOMAIN = 'https://api.maolizheng.asia';
 const FIELDS = [
   'requestdomain', 'wsrequestdomain', 'uploaddomain',
   'downloaddomain', 'udpdomain', 'tcpdomain',
