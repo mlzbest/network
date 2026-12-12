@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
 
+-- 性能索引（2026-12-12）：未读部分索引 / 会话双侧排序 / 回执 / sender 时间 / openid / reply_to
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(conversation_id, sender_id) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_receipt ON messages(conversation_id, sender_id, delivered_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_created ON messages(sender_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_user1_last ON conversations(user1_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_user2_last ON conversations(user2_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_profiles_openid ON profiles(openid);
+
 CREATE TABLE IF NOT EXISTS message_deletes (
   id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   user_id    TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,

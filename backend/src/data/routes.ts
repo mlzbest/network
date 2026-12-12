@@ -63,39 +63,51 @@ export async function dataRouter(app: FastifyInstance) {
       const { rows } = await query(
         `SELECT
            c.id AS conversation_id,
-           (SELECT count(*) FROM messages m
+           (SELECT CASE WHEN EXISTS(SELECT 1 FROM messages m
               WHERE m.conversation_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
-           ) AS visible_count,
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
+           ) THEN 1 ELSE 0 END) AS visible_count,
            (SELECT count(*) FROM messages m
               WHERE m.conversation_id = c.id AND m.sender_id <> ?
                 AND m.read_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
            ) AS unread_count,
            (SELECT m.revoked_at IS NOT NULL FROM messages m
               WHERE m.conversation_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
               ORDER BY m.created_at DESC LIMIT 1
            ) AS last_visible_revoked,
-           (SELECT m.content FROM messages m
+           (SELECT substr(m.content, 1, 100) FROM messages m
               WHERE m.conversation_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
               ORDER BY m.created_at DESC LIMIT 1
            ) AS last_visible_content,
            (SELECT m.content_type FROM messages m
               WHERE m.conversation_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
               ORDER BY m.created_at DESC LIMIT 1
            ) AS last_visible_content_type,
            (SELECT m.media_url FROM messages m
               WHERE m.conversation_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM message_deletes md
                   WHERE md.message_id = m.id AND md.user_id = ?)
+                AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+                  WHERE mv.message_id = m.id AND mv.user_id = ?)
               ORDER BY m.created_at DESC LIMIT 1
            ) AS last_visible_media_url
          FROM conversations c
@@ -104,8 +116,9 @@ export async function dataRouter(app: FastifyInstance) {
               WHERE cd.conversation_id = c.id AND cd.user_id = ?)
          ORDER BY c.last_message_at DESC, c.created_at DESC`,
         // 每个 ? 按出现顺序消耗一个参数，全部是当前用户 uid；
-        // 占位符共 10 个（6 个 message_deletes + 1 个 sender_id + 2 个会话归属 + 1 个会话删除）
-        Array(10).fill(user.uid),
+        // 占位符共 16 个（visible/unread/last 各含 message_deletes+message_visibility 双排除 + sender/归属/会话删除）
+        // visible_count 前端只判 ===0，用 EXISTS 省全历史计数；content 截断 100 字封顶摘要流量
+        Array(16).fill(user.uid),
       );
       return reply.send({ data: rows, error: null });
     }
@@ -156,9 +169,10 @@ export async function dataRouter(app: FastifyInstance) {
   app.post('/api/poll', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
-    const { conversation_id, since_iso } = (req.body ?? {}) as {
+    const { conversation_id, since_iso, status_since_iso } = (req.body ?? {}) as {
       conversation_id?: string;
       since_iso?: string;
+      status_since_iso?: string;
     };
     if (!conversation_id || !since_iso) {
       return reply.code(400).send({ error: '缺少 conversation_id / since_iso' });
@@ -173,31 +187,43 @@ export async function dataRouter(app: FastifyInstance) {
       return reply.code(403).send({ error: '会话不存在或不属于你' });
     }
 
-    // 1. 对方新消息（排除已软删/已隐藏）
-    const { rows: newMsgs } = await query(
-      `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.content_type,
-              m.media_url, m.reply_to_id, m.reply_to_content,
-              m.created_at, m.delivered_at, m.read_at, m.revoked_at
-       FROM messages m
-       WHERE m.conversation_id = ?
-         AND m.sender_id <> ?
-         AND m.created_at > ?
-         AND NOT EXISTS (SELECT 1 FROM message_deletes md WHERE md.message_id = m.id AND md.user_id = ?)
-         AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.message_id = m.id AND mv.user_id = ?)
-       ORDER BY m.created_at ASC`,
-      [conversation_id, user.uid, since_iso, user.uid, user.uid],
-    );
+    // 服务端时刻作为下一轮 status 游标（客户端时钟不可信）
+    const serverTime = new Date().toISOString();
+    // 1+2 并行：对方新消息（限 500，久离线分批续拉）+ 自己消息状态变更。
+    // status 必须限界：此前无 since 无 LIMIT，每轮回传全部历史回执
+    // （5 千条 ≈ 700KB/轮 × 40 轮/分钟）。有游标按三变更时刻过滤；
+    // 无游标（首轮/旧客户端）只回最近 200 条对齐可见窗口。
+    const statusSql = status_since_iso
+      ? `SELECT id, delivered_at, read_at, revoked_at
+           FROM messages
+           WHERE conversation_id = ? AND sender_id = ?
+             AND (delivered_at >= ? OR read_at >= ? OR revoked_at >= ?)
+           ORDER BY created_at DESC LIMIT 500`
+      : `SELECT id, delivered_at, read_at, revoked_at
+           FROM messages
+           WHERE conversation_id = ? AND sender_id = ?
+             AND (delivered_at IS NOT NULL OR read_at IS NOT NULL OR revoked_at IS NOT NULL)
+           ORDER BY created_at DESC LIMIT 200`;
+    const statusParams = status_since_iso
+      ? [conversation_id, user.uid, status_since_iso, status_since_iso, status_since_iso]
+      : [conversation_id, user.uid];
+    const [{ rows: newMsgs }, { rows: statusChanges }] = await Promise.all([
+      query(
+        `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.content_type,
+                m.media_url, m.reply_to_id, m.reply_to_content,
+                m.created_at, m.delivered_at, m.read_at, m.revoked_at
+         FROM messages m
+         WHERE m.conversation_id = ?
+           AND m.sender_id <> ?
+           AND m.created_at > ?
+           AND NOT EXISTS (SELECT 1 FROM message_deletes md WHERE md.message_id = m.id AND md.user_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.message_id = m.id AND mv.user_id = ?)
+         ORDER BY m.created_at ASC LIMIT 500`,
+        [conversation_id, user.uid, since_iso, user.uid, user.uid],
+      ),
+      query(statusSql, statusParams),
+    ]);
 
-    // 2. 自己消息的送达/已读/撤回状态变更
-    const { rows: statusChanges } = await query(
-      `SELECT id, delivered_at, read_at, revoked_at
-       FROM messages
-       WHERE conversation_id = ? AND sender_id = ?
-         AND (delivered_at IS NOT NULL OR read_at IS NOT NULL OR revoked_at IS NOT NULL)
-       ORDER BY created_at DESC`,
-      [conversation_id, user.uid],
-    );
-
-    return reply.send({ data: { newMessages: newMsgs, statusChanges }, error: null });
+    return reply.send({ data: { newMessages: newMsgs, statusChanges, serverTime }, error: null });
   });
 }

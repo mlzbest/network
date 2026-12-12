@@ -5,6 +5,10 @@ import { query } from '../db/pool.js';
 
 let io: Server | null = null;
 
+// 会话参与者缓存：批量写（markAsRead 一次更新 N 行）此前逐行查 conversations，
+// N 行 = N 次查库。参与者极少变化，60s TTL 缓存把批次内查询降为 1 次。
+const participantsCache = new Map<string, { ids: string[]; at: number }>();
+
 export function initRealtime(server: HttpServer) {
   io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST'] },
@@ -68,13 +72,17 @@ async function recipientsFor(
     case 'messages': {
       const convId = row.conversation_id as string | undefined;
       if (!convId) return [];
+      const hit = participantsCache.get(convId);
+      if (hit && Date.now() - hit.at < 60_000) return hit.ids;
       const { rows } = await query<{ user1_id: string; user2_id: string }>(
         'SELECT user1_id, user2_id FROM conversations WHERE id = ? LIMIT 1',
         [convId],
       );
       const conv = rows[0];
       if (!conv) return [];
-      return [conv.user1_id, conv.user2_id].filter(Boolean);
+      const ids = [conv.user1_id, conv.user2_id].filter(Boolean);
+      participantsCache.set(convId, { ids, at: Date.now() });
+      return ids;
     }
     case 'conversations': {
       const ids = [row.user1_id, row.user2_id].filter(

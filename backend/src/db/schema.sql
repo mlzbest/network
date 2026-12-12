@@ -96,6 +96,15 @@ CREATE INDEX IF NOT EXISTS idx_messages_conversation
   ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
 
+-- 性能索引（2026-12-12）：未读部分索引 / 会话双侧排序 / 回执 / sender 时间 / openid / reply_to
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(conversation_id, sender_id) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_receipt ON messages(conversation_id, sender_id, delivered_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_created ON messages(sender_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_user1_last ON conversations(user1_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_user2_last ON conversations(user2_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_profiles_openid ON profiles(openid);
+
 -- 消息级软删除（单用户对单条）
 CREATE TABLE IF NOT EXISTS message_deletes (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -172,7 +181,8 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_messages_last ON messages;
 CREATE TRIGGER trg_messages_last
-  AFTER INSERT OR UPDATE OR DELETE ON messages
+  -- read_at/delivered_at 更新不影响 last_message，避免批量已读时逐行触发全量重算
+  AFTER INSERT OR UPDATE OF content, revoked_at OR DELETE ON messages
   FOR EACH ROW EXECUTE FUNCTION refresh_conversation_last_message();
 
 -- ============================================================================

@@ -94,6 +94,7 @@ function buildFilter(table: string, f: Filter, b: Builder): string {
   if (f.t === 'in') {
     const arr = Array.isArray(f.v) ? (f.v as unknown[]) : [];
     if (arr.length === 0) return '1=0'; // 空集 → 不匹配任何行
+    if (arr.length > 1000) throw new Error('in 过滤数组过长（上限 1000）');
     const placeholders = arr.map((x) => b.next(x));
     return `${col} IN (${placeholders.join(', ')})`;
   }
@@ -232,7 +233,8 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
             })
             .join(', ');
       }
-      if (typeof spec.limit === 'number') sql += ` LIMIT ${Math.min(1000, Math.max(0, Math.floor(spec.limit)))}`;
+      // 未传 limit 也封顶 1000：无界 select 随数据增长线性膨胀（与显式上限对齐）
+      sql += ` LIMIT ${typeof spec.limit === 'number' ? Math.min(1000, Math.max(0, Math.floor(spec.limit))) : 1000}`;
       if (typeof spec.offset === 'number') sql += ` OFFSET ${Math.min(100000, Math.max(0, Math.floor(spec.offset)))}`;
       const res = await query(sql, b.values);
       return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
@@ -278,7 +280,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       if (ownership) where.push(ownership.sql);
       for (const f of spec.filters ?? []) where.push(buildFilter(table, f, b));
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
-      sql += ' RETURNING *';
+      sql += ` RETURNING ${returningCols(spec)}`;
       const res = await query(sql, b.values);
       return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
@@ -291,7 +293,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       if (ownership) where.push(ownership.sql);
       for (const f of spec.filters ?? []) where.push(buildFilter(table, f, b));
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
-      sql += ' RETURNING *';
+      sql += ` RETURNING ${returningCols(spec)}`;
       const res = await query(sql, b.values);
       return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
@@ -300,6 +302,11 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
   } catch (e: any) {
     return { data: null, error: { message: e?.message ?? String(e) } };
   }
+}
+
+/** update/delete 按客户端 .select(cols) 瘦身 RETURNING；未指定保持 *（广播/旧调用兼容） */
+function returningCols(spec: QuerySpec): string {
+  return spec.columns && spec.columns.trim() !== '*' ? spec.columns : '*';
 }
 
 function finalizeSelect(
