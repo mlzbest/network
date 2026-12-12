@@ -43,14 +43,9 @@
     "@tarojs/runtime": "4.2.0",
     "@tarojs/shared": "4.2.0",
     "@tarojs/taro": "4.2.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "date-fns": "^4.1.0",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "supabase-wechat-js": "0.1.1",
-    "tailwind-merge": "^3.5.0",
-    "tailwindcss-animate": "^1.0.7",
     "zustand": "^4.5.7"
   },
   "devDependencies": {
