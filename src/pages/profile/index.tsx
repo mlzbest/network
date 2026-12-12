@@ -96,6 +96,7 @@ export default function ProfilePage() {
 
   // 修改密码弹层状态
   const [pwdModalVisible, setPwdModalVisible] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [submittingPwd, setSubmittingPwd] = useState(false);
@@ -284,6 +285,7 @@ export default function ProfilePage() {
   }, [signOut]);
 
   const openPwdModal = useCallback(() => {
+    setCurrentPwd('');
     setNewPwd('');
     setConfirmPwd('');
     setPwdModalVisible(true);
@@ -560,6 +562,10 @@ export default function ProfilePage() {
 
   const handleSubmitPwd = useCallback(async () => {
     if (submittingPwd) return;
+    if (!currentPwd) {
+      Taro.showToast({ title: '请输入当前密码', icon: 'none' });
+      return;
+    }
     if (newPwd.length < 6) {
       Taro.showToast({ title: '新密码至少 6 位', icon: 'none' });
       return;
@@ -570,7 +576,7 @@ export default function ProfilePage() {
     }
     setSubmittingPwd(true);
     try {
-      await updatePassword(newPwd);
+      await updatePassword(newPwd, currentPwd);
       setPwdModalVisible(false);
       Taro.showToast({ title: '密码已修改', icon: 'success' });
     } catch (e) {
@@ -583,7 +589,7 @@ export default function ProfilePage() {
     } finally {
       setSubmittingPwd(false);
     }
-  }, [submittingPwd, newPwd, confirmPwd, updatePassword]);
+  }, [submittingPwd, currentPwd, newPwd, confirmPwd, updatePassword]);
 
   if (!loaded) {
     return (
@@ -936,6 +942,17 @@ export default function ProfilePage() {
           >
             <Text className="block text-lg font-bold text-foreground mb-1">修改密码</Text>
             <Text className="block text-xs text-muted-foreground mb-5">新密码至少 6 位，修改后请用新密码重新登录</Text>
+
+            <View className="bg-secondary rounded-lg px-4 py-3 mb-3">
+              <Input
+                className="w-full bg-transparent text-foreground"
+                password
+                value={currentPwd}
+                placeholder="输入当前密码"
+                placeholderClass="text-muted-foreground"
+                onInput={(e) => setCurrentPwd(e.detail.value)}
+              />
+            </View>
 
             <View className="bg-secondary rounded-lg px-4 py-3 mb-3">
               <Input

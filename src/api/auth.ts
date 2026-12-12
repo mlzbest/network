@@ -256,8 +256,9 @@ export function parseCredentialInput(raw: string): CredentialInput | null {
  * 无需旧密码字段（auth-js 无独立"验旧密码"接口；未登录时 getSession 拿不到 user 即视为未授权）。
  * 成功后当前会话仍有效，返回是否成功。
  */
-export async function updatePassword(newPassword: string): Promise<void> {
-  const { data, error } = await supabase.auth.updateUser({ password: newPassword });
+export async function updatePassword(newPassword: string, currentPassword: string): Promise<void> {
+  // currentPassword：selfhost 后端强制验旧密；legacy Supabase 无此接口，忽略该字段
+  const { data, error } = await supabase.auth.updateUser({ password: newPassword, currentPassword } as any);
   if (error) {
     // 常见：密码过短(weak_password)、会话过期(invalid_grant / session_expired)
     const status = (error as { status?: number }).status;

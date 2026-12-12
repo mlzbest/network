@@ -486,6 +486,39 @@ section('安全回归（列名注入 / IDOR / 存储归属 / 匿名 socket）');
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+section('改密验旧密 + 登录限流');
+{
+  const r1 = await api('POST', '/api/auth/update-password', {
+    token: users.carol.token,
+    body: { password: 'newpass123' },
+  });
+  check('改密缺当前密码 → 400', r1.status === 400, r1.body);
+  const r2 = await api('POST', '/api/auth/update-password', {
+    token: users.carol.token,
+    body: { password: 'newpass123', currentPassword: 'wrong-pass' },
+  });
+  check('改密当前密码错误 → 401', r2.status === 401, r2.body);
+  const r3 = await api('POST', '/api/auth/update-password', {
+    token: users.carol.token,
+    body: { password: 'newpass123', currentPassword: 'pass1234' },
+  });
+  check('改密当前密码正确 → 200', r3.status === 200, r3.body);
+  const r4 = await api('POST', '/api/auth/login', {
+    body: { email: users.carol.username, password: 'newpass123' },
+  });
+  check('新密码可登录 → 200', r4.status === 200, r4.body);
+
+  let lastStatus = 0;
+  for (let i = 0; i < 11; i++) {
+    const r = await api('POST', '/api/auth/login', {
+      body: { email: `ratelimit-${RUN}`, password: 'bad-password' },
+    });
+    lastStatus = r.status;
+  }
+  check('连续登录失败触发限流 → 429', lastStatus === 429, { lastStatus });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 section('双向删除后彻底清理');
 {
   const r1 = await rpc(users.alice.token, 'purge_conversation_if_both_deleted', {

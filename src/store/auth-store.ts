@@ -53,7 +53,7 @@ interface AuthState {
   /** 「账号+密码」暗号专用：以这组凭据重新登录并等真 token 进 store，保证切到目标账号 */
   switchAccountTo: (username: string, password: string) => Promise<void>;
   signUpWithUsername: (username: string, password: string) => Promise<void>;
-  updatePassword: (newPassword: string) => Promise<void>;
+  updatePassword: (newPassword: string, currentPassword: string) => Promise<void>;
   /** 修改登录邮箱（真实邮箱，用于接收重置密码邮件）；返回服务端最终生效的邮箱 */
   updateEmail: (newEmail: string) => Promise<string>;
   signOut: () => Promise<void>;
@@ -86,7 +86,7 @@ export const useAuthStore = create<AuthState>(() => ({
     );
   },
   signUpWithUsername: (username, password) => authApi.signUpWithUsername(username, password),
-  updatePassword: (newPassword) => authApi.updatePassword(newPassword),
+  updatePassword: (newPassword, currentPassword) => authApi.updatePassword(newPassword, currentPassword),
   updateEmail: (newEmail) => authApi.updateEmail(newEmail),
   signOut: () => authApi.signOut(),
 }));

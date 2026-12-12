@@ -357,8 +357,8 @@ const selfhostAuth = {
     return { data: { user: data.session?.user ?? null }, error: null };
   },
 
-  async updateUser({ password }: { password: string }) {
-    const res = await shFetch('/api/auth/update-password', { password });
+  async updateUser({ password, currentPassword }: { password: string; currentPassword?: string }) {
+    const res = await shFetch('/api/auth/update-password', { password, currentPassword });
     if (res.error) return { data: null, error: res.error };
     return { data: { user: {} }, error: null };
   },

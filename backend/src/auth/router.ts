@@ -4,6 +4,7 @@ import { query } from '../db/pool.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { signToken, verifyToken } from './jwt.js';
 import { requireAuth } from './guard.js';
+import { clearAttempts, isRateLimited, recordAttempt } from './rate-limit.js';
 
 interface ProfileRow {
   id: string;
@@ -19,8 +20,8 @@ function publicUser(p: ProfileRow) {
   return { id: p.id, email: p.email, username: p.username };
 }
 
-function issueSession(p: ProfileRow) {
-  const token = signToken(p.id, p.username ?? p.email ?? p.id);
+function issueSession(p: ProfileRow, authTime?: number) {
+  const token = signToken(p.id, p.username ?? p.email ?? p.id, authTime);
   return {
     session: {
       access_token: token,
@@ -53,6 +54,11 @@ async function resolveProfileByIdentifier(identifier: string): Promise<ProfileRo
 export async function authRouter(app: FastifyInstance) {
   // 注册（用户名 + 密码；邮箱默认占位 {username}@meoo.local）
   app.post('/api/auth/register', async (req, reply) => {
+    const regKey = `register:${req.ip}`;
+    if (isRateLimited(regKey, 30)) {
+      return reply.code(429).send({ error: '注册尝试过于频繁，请稍后再试' });
+    }
+    recordAttempt(regKey, 60 * 60 * 1000);
     const { username, password, email } = (req.body ?? {}) as {
       username?: string;
       password?: string;
@@ -97,14 +103,21 @@ export async function authRouter(app: FastifyInstance) {
     if (!email || !password) {
       return reply.code(400).send({ error: '账号和密码必填' });
     }
+    const loginKey = `login:${req.ip}:${email.trim().toLowerCase()}`;
+    if (isRateLimited(loginKey, 10)) {
+      return reply.code(429).send({ error: '登录失败次数过多，请 15 分钟后再试' });
+    }
     const profile = await resolveProfileByIdentifier(email.trim());
     if (!profile) {
+      recordAttempt(loginKey, 15 * 60 * 1000);
       return reply.code(401).send({ error: '账号或密码错误' });
     }
     const ok = await verifyPassword(password, profile.password_hash);
     if (!ok) {
+      recordAttempt(loginKey, 15 * 60 * 1000);
       return reply.code(401).send({ error: '账号或密码错误' });
     }
+    clearAttempts(loginKey);
     // 顺带刷新 last_login_at（非阻塞，失败不影响登录）
     query('UPDATE profiles SET last_login_at = strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\') WHERE id = ?', [profile.id]).catch(() => {});
     return reply.send({ data: issueSession(profile) });
@@ -119,7 +132,7 @@ export async function authRouter(app: FastifyInstance) {
       [user.uid],
     );
     if (!rows[0]) return reply.send({ data: { session: null } });
-    return reply.send({ data: { session: issueSession(rows[0]).session } });
+    return reply.send({ data: { session: issueSession(rows[0], user.auth_time ?? user.iat).session } });
   });
 
   // 刷新令牌（Bearered，重新签发）
@@ -131,16 +144,29 @@ export async function authRouter(app: FastifyInstance) {
       [user.uid],
     );
     if (!rows[0]) return reply.code(401).send({ error: '用户不存在' });
-    return reply.send({ data: issueSession(rows[0]) });
+    return reply.send({ data: issueSession(rows[0], user.auth_time ?? user.iat) });
   });
 
   // 修改密码（已登录）
   app.post('/api/auth/update-password', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
-    const { password } = (req.body ?? {}) as { password?: string };
+    const { password, currentPassword } = (req.body ?? {}) as {
+      password?: string;
+      currentPassword?: string;
+    };
     if (!password || String(password).length < 6) {
       return reply.code(400).send({ error: '密码至少 6 位' });
+    }
+    if (!currentPassword) {
+      return reply.code(400).send({ error: '请输入当前密码' });
+    }
+    const { rows } = await query<ProfileRow>(
+      'SELECT id, username, email, password_hash FROM profiles WHERE id = ?',
+      [user.uid],
+    );
+    if (!rows[0] || !(await verifyPassword(currentPassword, rows[0].password_hash))) {
+      return reply.code(401).send({ error: '当前密码不正确' });
     }
     const hash = await hashPassword(password);
     await query('UPDATE profiles SET password_hash = ? WHERE id = ?', [hash, user.uid]);
@@ -151,11 +177,11 @@ export async function authRouter(app: FastifyInstance) {
   app.post('/api/auth/logout', async () => ({ data: { ok: true } }));
 }
 
-function parseBearer(req: { headers: Record<string, unknown> }): { uid: string; username: string } | null {
+function parseBearer(req: { headers: Record<string, unknown> }): { uid: string; username: string; auth_time?: number; iat?: number } | null {
   const header = req.headers.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
   const payload = verifyToken(token);
   if (!payload) return null;
-  return { uid: payload.uid, username: payload.username };
+  return { uid: payload.uid, username: payload.username, auth_time: payload.auth_time, iat: payload.iat };
 }

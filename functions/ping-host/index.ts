@@ -69,6 +69,19 @@ function buildProbeUrls(rawHost: string): string[] {
   return [`https://${bare}`, `http://${bare}`, `http://${bare}:8080`];
 }
 
+/** SSRF 收口：拒绝私网/保留地址字面量与 localhost（域名解析到私网的 rebinding 需解析后校验，此处不覆盖） */
+function isPrivateOrReservedHost(raw: string): boolean {
+  const host = raw.trim().toLowerCase().replace(/:\d{1,5}$/, '').replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+    || a >= 224;
+}
+
 Deno.serve(handleRequest);
 
 async function handleRequest(req: Request): Promise<Response> {
@@ -92,6 +105,9 @@ async function handleRequest(req: Request): Promise<Response> {
     const validPattern = /^[a-zA-Z0-9.\-:/]+$/;
     if (!validPattern.test(host)) {
       return new Response(JSON.stringify({ error: '无效的域名或IP格式' }), { status: 400, headers });
+    }
+    if (isPrivateOrReservedHost(host)) {
+      return new Response(JSON.stringify({ error: '不允许探测内网/保留地址' }), { status: 400, headers });
     }
 
     const candidateUrls = buildProbeUrls(host);
