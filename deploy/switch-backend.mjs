@@ -8,7 +8,7 @@
  *   node deploy/switch-backend.mjs selfhost --check # 切换前探测 /api/health
  *
  * 实际生效的只有两个键（源码依据：src/supabase/client.ts、src/supabase/selfhost-client.ts）：
- *   VITE_AUTH_BACKEND        legacy | cloud | selfhost
+ *   VITE_AUTH_BACKEND        legacy | selfhost（旧值 cloud 已删除，运行时回落 legacy）
  *   VITE_SELFHOST_API_BASE   仅 selfhost 时读取
  * ⚠ 旧文档里写过的 VITE_DATA_BACKEND 并不存在，前端从不读取，本脚本不会写入该键。
  *

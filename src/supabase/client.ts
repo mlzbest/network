@@ -1,20 +1,17 @@
 /**
- * 客户端入口（双栈）。
+ * 客户端入口（双栈：legacy / selfhost）。
  *
- * ⚠️ 为什么默认走 `legacy`：
- * WorkBuddy Cloud SDK 的 `auth.signUp` 强制要求 `verificationToken`（必须先
- * `sendOtp` + `verifyOtp`），SDK 源码注释明确写着「只有用户名+密码的注册会被
- * 上游明确拒绝」。而本应用的账号体系是「用户名 + 密码 + `{username}@meoo.local`
- * 占位邮箱」，没有可收信的真实邮箱，OTP 链路走不通。为完整保留现有用户名密码
- * 体系（以及与之绑定的历史数据、RLS、Realtime），鉴权 / 数据 / 存储 / Realtime
- * 主栈默认使用 Meoo Cloud 的 Supabase 网关。
+ *  - `legacy`（默认）：Meoo Cloud Supabase 网关。账号体系是「用户名 + 密码 +
+ *    `{username}@meoo.local` 占位邮箱」，历史数据 / RLS / Storage / Realtime
+ *    都在这条栈上。
+ *  - `selfhost`：自建 Node + Postgres 后端（backend/ 目录），经
+ *    `selfhost-client.ts` 适配成同一 Supabase 形状，业务代码零改动。
  *
- * 承载层（Task #8/#9）不受影响：ASR / SMTP 找回密码 / 网络诊断 / 逆地理
- * 仍通过 `VITE_CLOUD_FN_BASE_URL` 走 TCB，
- * 未配置时才回落到旧的 `${supabaseUrl}/functions/v1/*`。
- *
- * 切回 WorkBuddy Cloud：设置 `VITE_AUTH_BACKEND=cloud`。该模式下注册需先完成
- * OTP 验证，当前业务 UI 不支持，故仅作为后续云端移植的预留分支。
+ * 历史上的 WorkBuddy Cloud（`VITE_AUTH_BACKEND=cloud`）分支已删除：其 signUp
+ * 强制 OTP、无法承载纯账密注册，从未真正启用。旧 env 若仍写 `cloud`，这里
+ * 回落 legacy 并 warn，避免误切后整站不可用。承载层（functions-cloud/）是
+ * 独立的外部能力网关（ASR / SMTP / 诊断 / 逆地理），不受影响：仍通过
+ * `VITE_CLOUD_FN_BASE_URL` 调用，未配置时回落 `${supabaseUrl}/functions/v1/*`。
  *
  * 平台差异：weapp 构建里 `@supabase/supabase-js` 被 alias 成 `supabase-wechat-js`
  * （见 config/index.ts），会自动使用 wx.request / wx storage / wx.connectSocket，
@@ -23,16 +20,6 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from './types';
-import {
-  cloudAuth,
-  cloudLlm,
-  cloudStorage,
-  cloudSupabase,
-  CLOUD_STORAGE_BUCKET,
-  getCloudBusinessUserId,
-  getCloudSessionToken,
-  getWorkBuddyCloudClient,
-} from './cloud-adapter';
 import { selfhostClient } from './selfhost-client';
 
 declare global {
@@ -41,17 +28,13 @@ declare global {
     readonly VITE_SUPABASE_ANON_KEY?: string;
     readonly VITE_ONEDAY_APP_ID?: string;
     readonly VITE_SUPABASE_AUTH_STORAGE_KEY?: string;
-    readonly VITE_CLOUD_ENDPOINT?: string;
-    readonly VITE_CLOUD_PUBLISHABLE_KEY?: string;
-    readonly VITE_CLOUD_OAUTH_RELAY_BASE_URL?: string;
-    readonly VITE_CLOUD_WORKBUDDY_OAUTH_CLIENT_ID?: string;
     /**
      * 鉴权后端选择：
      *  - `legacy`（默认）：Meoo Cloud Supabase 网关，支持「用户名 + 密码」注册/登录
-     *  - `cloud`：WorkBuddy Cloud SDK，注册需 OTP 验证码
      *  - `selfhost`：自建 Node + Postgres 后端（backend/ 目录），彻底脱离 Meoo Cloud
+     *  - `cloud`：已删除的历史值，运行时回落 legacy 并 warn
      */
-    readonly VITE_AUTH_BACKEND?: 'legacy' | 'cloud' | 'selfhost';
+    readonly VITE_AUTH_BACKEND?: 'legacy' | 'selfhost' | 'cloud';
     /** selfhost 模式下后端 API 根地址（如 http://localhost:4000 或生产域名） */
     readonly VITE_SELFHOST_API_BASE?: string;
     /**
@@ -74,23 +57,24 @@ function requirePublicEnv(value: string | undefined, name: string): string {
   return value;
 }
 
-/** 当前鉴权后端。`cloud` 需显式开启，避免误切后注册链路整体失效。
- * ⚠️ cloud 分支虽为预留，但 lib/upload.ts 的 cloudStorage 是 legacy 下的活路径
- * （图片/语音/文件上传实际走 WorkBuddy storage），删 cloud 前必须先改 upload 改道。 */
-export const AUTH_BACKEND: 'legacy' | 'cloud' | 'selfhost' =
-  (import.meta.env.VITE_AUTH_BACKEND as any) === 'cloud'
-    ? 'cloud'
-    : (import.meta.env.VITE_AUTH_BACKEND as any) === 'selfhost'
-      ? 'selfhost'
-      : 'legacy';
+/** 当前鉴权后端。旧值 `cloud` 已删除，回落 legacy 并 warn。 */
+export const AUTH_BACKEND: 'legacy' | 'selfhost' = (() => {
+  const raw = import.meta.env.VITE_AUTH_BACKEND as string | undefined;
+  if (raw === 'selfhost') return 'selfhost';
+  if (raw && raw !== 'legacy') {
+    console.warn(
+      `[client] VITE_AUTH_BACKEND=${raw} 已不支持（cloud 分支已删除），回落 legacy。`,
+    );
+  }
+  return 'legacy';
+})();
 
-export const isCloudAuth = AUTH_BACKEND === 'cloud';
 export const isSelfhost = AUTH_BACKEND === 'selfhost';
 
 // ─── 兼容导出：旧业务文件仍 import 这些，保持签名不变 ───────────────────────
-// ⚠️ 这里必须取旧的 VITE_SUPABASE_URL / ANON_KEY，不能回退到 VITE_CLOUD_ENDPOINT：
-// `supabaseUrl` 同时是承载层未配置时 `/functions/v1/*` 的回落基础，指向
-// WorkBuddy Cloud 域名会让 ASR / 找回密码等能力打到不存在的路径上。
+// ⚠️ 这里必须取旧的 VITE_SUPABASE_URL / ANON_KEY：`supabaseUrl` 同时是承载层
+// 未配置时 `/functions/v1/*` 的回落基础，指向别的域名会让 ASR / 找回密码等
+// 能力打到不存在的路径上。
 // selfhost 模式下这些 legacy 变量无需存在（整条链路走自建后端），给占位空串。
 export const projectUrlId = isSelfhost
   ? ''
@@ -129,100 +113,6 @@ export function resolveCloudFnUrl(fnName: string, legacyFnName: string): string 
   return `${supabaseUrl}/functions/v1/${legacyFnName}`;
 }
 
-// 重新导出适配层符号，供 cloud 模式使用
-export {
-  cloudAuth,
-  cloudLlm,
-  cloudStorage,
-  cloudSupabase,
-  CLOUD_STORAGE_BUCKET,
-  getCloudBusinessUserId,
-  getCloudSessionToken,
-  getWorkBuddyCloudClient,
-};
-
-// ─── cloud 模式兼容对象（保留 WorkBuddy Cloud 迁移成果，供后续切回）────────────
-
-type LegacyRealtimeChannel = {
-  on: (
-    event: string,
-    filter?: unknown,
-    callback?: (payload: { new?: unknown; old?: unknown }) => void,
-  ) => LegacyRealtimeChannel;
-  subscribe: (
-    callback?: (status?: string, err?: Error) => void,
-  ) => LegacyRealtimeChannel;
-  unsubscribe: () => Promise<{ error: Error | null }>;
-};
-
-type RealtimePlaceholder = {
-  channel: (name: string, opts?: unknown) => LegacyRealtimeChannel;
-};
-
-function legacyRealtimeChannel(name: string): LegacyRealtimeChannel {
-  return {
-    on: () => legacyRealtimeChannel(name),
-    subscribe: () => legacyRealtimeChannel(name),
-    unsubscribe: async () => ({
-      error: new Error(
-        `[WorkBuddy Cloud] realtime 通道 ${name} 无等价实现；请切回 VITE_AUTH_BACKEND=legacy。`,
-      ),
-    }),
-  };
-}
-
-/** WorkBuddy Cloud 兼容面：只在 `VITE_AUTH_BACKEND=cloud` 时作为 `supabase` 使用。 */
-const cloudCompatSupabase = {
-  from: cloudSupabase.from,
-  rpc: cloudSupabase.rpc,
-  auth: {
-    getSession: cloudAuth.getSession,
-    signOut: cloudAuth.signOut,
-    onAuthStateChange: cloudAuth.onAuthStateChange,
-    signInWithPassword: cloudAuth.signInWithPassword,
-    signUp: cloudAuth.signUp,
-    signInWithWechat: cloudAuth.signInWithWechat,
-    getUser: cloudAuth.getUser,
-    updateUser: cloudAuth.updateUser,
-    verifyOtp: cloudAuth.verifyOtp,
-  },
-  storage: {
-    from: cloudStorage.from,
-    getPublicUrl: cloudStorage.getPublicUrl,
-    upload: cloudStorage.upload,
-    createSignedUrl: cloudStorage.createSignedUrl,
-    createSignedUploadUrl: cloudStorage.createSignedUploadUrl,
-    list(_bucket?: string, _opts?: unknown) {
-      throw new Error('[WorkBuddy Cloud] storage.list 无等价接口');
-    },
-    remove(_bucket?: string, _paths?: unknown, _opts?: unknown) {
-      throw new Error('[WorkBuddy Cloud] storage.remove 无等价接口');
-    },
-    createBucket(_name?: string, _opts?: unknown) {
-      throw new Error('[WorkBuddy Cloud] storage.createBucket 无等价接口');
-    },
-    getBucket(_name?: string) {
-      throw new Error('[WorkBuddy Cloud] storage.getBucket 无等价接口');
-    },
-  },
-  realtime: {
-    channel: (name: string, _opts?: unknown) => legacyRealtimeChannel(name),
-  } satisfies RealtimePlaceholder,
-  channel: (name: string, _opts?: unknown) => legacyRealtimeChannel(name),
-  removeChannel: (channel: LegacyRealtimeChannel) =>
-    channel.unsubscribe().catch(() => undefined),
-  functions: {
-    invoke: (fn: string) =>
-      Promise.resolve({
-        data: undefined,
-        error: new Error(
-          `[WorkBuddy Cloud] Edge Function "${fn}" 已迁移，请改用 cloudLlm。`,
-        ),
-      }),
-  },
-  getBusinessUserId: getCloudBusinessUserId,
-};
-
 // ─── legacy 模式：真实 SupabaseClient ───────────────────────────────────────
 
 /**
@@ -249,19 +139,8 @@ function createLegacyClient(): SupabaseClient<Database> {
 
 /**
  * 业务统一入口。legacy 下是真 SupabaseClient（含完整 Realtime），
- * cloud 下是 WorkBuddy 兼容对象（cast 成同一类型，避免 15+ 业务文件改类型）。
- * selfhost 下是自建后端适配器（同样 cast，业务代码零改动）。
+ * selfhost 下是自建后端适配器（cast 成同一类型，业务代码零改动）。
  */
 export const supabase: SupabaseClient<Database> = isSelfhost
   ? (selfhostClient as unknown as SupabaseClient<Database>)
-  : isCloudAuth
-    ? (cloudCompatSupabase as unknown as SupabaseClient<Database>)
-    : createLegacyClient();
-
-// 保留占位变量的引用，避免 TS 判为 unused。
-void supabaseAuthStorageKey;
-void getWorkBuddyCloudClient;
-void getCloudSessionToken;
-void cloudLlm;
-void CLOUD_STORAGE_BUCKET;
-void getCloudBusinessUserId;
+  : createLegacyClient();

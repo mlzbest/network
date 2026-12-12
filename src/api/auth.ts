@@ -1,6 +1,6 @@
 import type { User } from '@supabase/supabase-js';
 import Taro from '@tarojs/taro';
-import { isCloudAuth, projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey, supabaseUrl } from '@/supabase/client';
+import { projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey, supabaseUrl } from '@/supabase/client';
 import { wxMpLogin } from '@/supabase/wx-mp-login';
 import { recordLastLogin, recordLogout, reportPresenceState } from '@/api/profiles';
 import { clearSecretEntry, markChatExit } from '@/lib/secret-entry';
@@ -95,10 +95,8 @@ export async function signInWithWeapp(): Promise<void> {
 
 async function trySignIn(email: string, password: string): Promise<{ data: any; error: any }> {
   const result = await supabase.auth.signInWithPassword({ email, password });
-  // 两种后端的返回形状不同：
-  //  - legacy（SupabaseClient）：{ data: { session: { access_token }, user } }
-  //  - cloud（WorkBuddy SDK 桥接）：{ data: { accessToken, user } }
-  // 统一收敛成 `{ data: { session }, error }`，避免上层分别判断。
+  // 两种后端的返回形状略有差异（legacy: session.access_token；selfhost 适配器同构
+  // 但字段可能缺省），统一收敛成 `{ data: { session }, error }`，避免上层分别判断。
   const raw: any = result.data;
   const user = raw?.user ?? raw?.session?.user ?? null;
   const data: any = user
@@ -192,8 +190,7 @@ async function lookupSavedEmail(username: string): Promise<string> {
  * ⚠️ 不传 data 时网关虽能建号，但 profiles.username 为空，会让「改过真实邮箱后
  * 按用户名反查」的登录回落失效，所以这一项是用户名体系的一部分，不能省。
  *
- * 该链路只适用于 `VITE_AUTH_BACKEND=legacy`：WorkBuddy Cloud 的 signUp 强制
- * 要求 OTP 换来的 verificationToken，纯用户名密码会被上游拒绝。
+ * 该链路适用于 legacy / selfhost 双栈（两边都支持纯用户名密码注册）。
  */
 export async function signUpWithUsername(username: string, password: string): Promise<void> {
   const { error } = await supabase.auth.signUp({
@@ -275,13 +272,10 @@ export async function updatePassword(newPassword: string, currentPassword: strin
 
 /**
  * 仅清本地会话（不打服务端网络）。
- *
- * 两种后端的 signOut 参数形态不同：supabase-js v2 收 `{ scope: 'local' }`，
- * cloud 桥接层收位置参数 `'local'`。传错形状会退化成 global 登出并在弱网下
- * 抛错，因此这里按后端显式分流。
+ * legacy supabase-js v2 与 selfhost 适配器都收 `{ scope: 'local' }`。
  */
 async function signOutLocalOnly(): Promise<void> {
-  await (supabase.auth.signOut as any)(isCloudAuth ? 'local' : { scope: 'local' });
+  await supabase.auth.signOut({ scope: 'local' });
 }
 
 /** 当前账号可用于「重置密码收信」的真实邮箱；仍是占位邮箱时返回空串 */
@@ -518,8 +512,7 @@ export function subscribeAuthState(onChange: (user: User | null) => void): () =>
     });
 
   const subscription = supabase.auth.onAuthStateChange((event, session) => {
-    // 云端 SDK 的 CloudAuthStateCallback：(event, session: CloudSession | null) => void
-    // Supabase 旧版返回 { data: { subscription } }，这里统一收敛为 unsubscribe 函数。
+    // onAuthStateChange 返回 { data: { subscription } }，这里统一收敛为 unsubscribe 函数。
     // auth-js 自动刷新失败(TOKEN_REFRESH_FAILED/NETWORK_ERROR)时不会抛异常到这里,
     // 但事件可用于兜底;真正需要处理的是刷新后仍拿不到有效会话的INITIAL_SESSION场景
     if (event === 'SIGNED_OUT') {

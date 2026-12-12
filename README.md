@@ -25,7 +25,7 @@ pnpm validate         # 唯一校验入口：eslint(零警告) + tsc，输出务
 - **selfhost**：自建后端 `backend/`（Fastify + JWT + Socket.IO，Postgres / Cloudflare Workers + D1 双通道），
   API 域名 `api.maolizheng.asia`（已 ICP 备案）。部署脚本在 `deploy/`，
   容器编排见 `docker-compose*.yml` 与 `Caddyfile`。
-- **cloud**：WorkBuddy Cloud SDK 预留分支，`signUp` 强制 OTP 无法承载纯账密注册，当前不可用，仅作移植预留。
+（历史 WorkBuddy Cloud 分支已删除；旧 env 若仍写 `VITE_AUTH_BACKEND=cloud` 会回落 legacy 并 warn。`functions-cloud/` 是独立的外部能力承载层，保留。）
 
 外部能力（ASR/SMTP/诊断/逆地理）走 `VITE_CLOUD_FN_BASE_URL` 承载层，未配置时回落 `/functions/v1/*`。
 

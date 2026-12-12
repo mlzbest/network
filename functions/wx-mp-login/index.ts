@@ -1,7 +1,6 @@
 /**
  * 状态：legacy 分支（默认）仍在用本函数（src/supabase/wx-mp-login.ts 的
- * legacyWxLogin）；cloud 分支才走 WorkBuddy `cloudAuth.signInWithWechat`，
- * selfhost 分支走后端同名路由。勿删。背景见 functions-cloud/wx-mp-login.retired.md。
+ * legacyWxLogin）；selfhost 分支走后端同名路由。勿删。背景见 functions-cloud/wx-mp-login.retired.md。
  *
  * 微信小程序登录 Edge Function
  *

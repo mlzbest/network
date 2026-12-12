@@ -1,9 +1,6 @@
 import Taro from '@tarojs/taro';
-import { cloudAuth } from './cloud-adapter';
 import { applySelfhostSession } from './selfhost-client';
 import {
-  getWorkBuddyCloudClient,
-  isCloudAuth,
   isSelfhost,
   projectUrlId,
   supabase,
@@ -16,11 +13,7 @@ declare const wx: {
 };
 
 export interface WxMpLoginResult {
-  /**
-   * 登录后的用户 id。
-   *  - legacy：Supabase auth.users.id（业务 profiles.id 与之相同）
-   *  - cloud：TCB custom uid，形如 `wx:<openid>`
-   */
+  /** 登录后的用户 id（legacy 为 Supabase auth.users.id，业务 profiles.id 与之相同） */
   userId: string | null;
   /** 微信小程序 openid */
   openid: string;
@@ -37,33 +30,6 @@ export class WxMpConfigMissingError extends Error {
     super(message);
     this.name = 'WxMpConfigMissingError';
   }
-}
-
-/**
- * cloud 分支：wx.login code + appid 直接换成 WorkBuddy Cloud 会话。
- * 仅在 `VITE_AUTH_BACKEND=cloud` 时使用。
- */
-async function cloudWxLogin(code: string): Promise<WxMpLoginResult> {
-  // 触发一次云端客户端初始化：endpoint / publishableKey 缺失时在这里就明确报配置错。
-  getWorkBuddyCloudClient();
-
-  const appid = wx.getAccountInfoSync?.()?.miniProgram?.appId;
-  if (!appid) {
-    throw new WxMpConfigMissingError(
-      '未获取到微信小程序 appid，请确认微信开发者工具已配置 appid 或真机运行',
-    );
-  }
-
-  const { data, error } = await cloudAuth.signInWithWechat(code, appid);
-  if (error || !data) {
-    throw new WxMpConfigMissingError(
-      `云端微信登录失败: ${error?.message || '未知错误'}`,
-    );
-  }
-
-  const cloudUserId = data.user.id;
-  const openid = cloudUserId.startsWith('wx:') ? cloudUserId.slice(3) : cloudUserId;
-  return { userId: cloudUserId, openid, unionid: null };
 }
 
 /**
@@ -158,8 +124,7 @@ async function selfhostWxLogin(code: string): Promise<WxMpLoginResult> {
 
 /**
  * 微信小程序一键登录。按当前鉴权后端自动分流：
- * 默认 legacy（用户名密码体系所在栈），`VITE_AUTH_BACKEND=cloud` 时走 WorkBuddy SDK，
- * `VITE_AUTH_BACKEND=selfhost` 时走自建后端直签会话。
+ * 默认 legacy（用户名密码体系所在栈），`VITE_AUTH_BACKEND=selfhost` 时走自建后端直签会话。
  */
 export async function wxMpLogin(): Promise<WxMpLoginResult> {
   if (TARO_ENV !== 'weapp') {
@@ -172,5 +137,5 @@ export async function wxMpLogin(): Promise<WxMpLoginResult> {
   }
 
   if (isSelfhost) return selfhostWxLogin(loginRes.code);
-  return isCloudAuth ? cloudWxLogin(loginRes.code) : legacyWxLogin(loginRes.code);
+  return legacyWxLogin(loginRes.code);
 }
