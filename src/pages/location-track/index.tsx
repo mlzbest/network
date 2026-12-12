@@ -198,7 +198,7 @@ export default function LocationTrackPage() {
     } catch (e) {
       logDbg('[location-track] getMenuButtonBoundingClientRect 异常，回退固定留白', e);
     }
-  }, [isWeappEnv, sysInfo]);
+  }, [isWeappEnv]);
 
   // URL 参数：peerId / meId / start / end / peerName（全部 encodeURIComponent 过）
   const params = useMemo(() => {

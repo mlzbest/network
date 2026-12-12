@@ -37,7 +37,7 @@ export default function BatchDiagPage() {
     } catch (e) {
       console.log('[batch-diag] getMenuButtonBoundingClientRect 异常，回退固定留白');
     }
-  }, [isWeappEnv, sysInfo]);
+  }, [isWeappEnv]);
 
   // 初始输入由 ping 页经 Storage 一次性交接（take 后即焚）
   const [initialText] = useState(() => {
@@ -88,10 +88,12 @@ export default function BatchDiagPage() {
           : '一次输入多个地址，轮流做 DNS + Ping 轻量探测，快速判断是不是只有某个网站打不开；点某行「详情」可在本页跑完全部检测项。'}
       </Text>
 
-      {deepTarget !== '' ? (
-        <FullDiagPanel target={deepTarget} onClose={() => { console.log('[batch-diag] 关闭全量诊断，回到批量结果'); setDeepTarget(''); }} />
-      ) : (
+      {/* 两面板常驻挂载、display 切换：下钻再返回不丢批量输入/结果 state */}
+      <View style={{ display: deepTarget !== '' ? 'none' : 'block' }}>
         <BatchProbePanel initialText={initialText} onDeepDiagnose={handleDeepDiagnose} withCardShell={false} />
+      </View>
+      {deepTarget !== '' && (
+        <FullDiagPanel target={deepTarget} onClose={() => { console.log('[batch-diag] 关闭全量诊断，回到批量结果'); setDeepTarget(''); }} />
       )}
     </View>
     </ErrorBoundary>

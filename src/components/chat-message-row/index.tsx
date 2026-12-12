@@ -110,6 +110,7 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
           senderAvatar ? (
             <Image
               src={senderAvatar}
+              lazy-load
               className="w-9 h-9 rounded-full shrink-0"
               mode="aspectFill"
               onError={() => onAvatarError(msg.sender_id)}

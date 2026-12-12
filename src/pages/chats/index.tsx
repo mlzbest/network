@@ -301,7 +301,7 @@ const ChatsPage = () => {
     } catch (e) {
       logDbg('[chats] getMenuButtonBoundingClientRect 异常，回退固定留白');
     }
-  }, [isWeappEnv, sysInfo]);
+  }, [isWeappEnv]);
   logDbg('[chats] custom 导航栏生效，状态栏高度:', statusBarHeight, '胶囊右留白:', capsuleRightPadding);
 
   // 隐藏按钮点击处理(连续3次跳转到Ping页)
@@ -1118,6 +1118,7 @@ const ChatsPage = () => {
                       {avatarUrl ? (
                         <Image
                           src={avatarUrl}
+                          lazy-load
                           className="w-12 h-12"
                           mode="aspectFill"
                           style={{ display: 'block', width: '100%', height: '100%' }}
@@ -1210,6 +1211,7 @@ const ChatsPage = () => {
                             <View className="w-8 h-8 rounded bg-secondary overflow-hidden shrink-0">
                               <Image
                                 src={thumbUrl}
+                                lazy-load
                                 className="w-8 h-8"
                                 mode="aspectFill"
                                 style={{ display: 'block', width: '100%', height: '100%' }}
@@ -1356,7 +1358,6 @@ const ChatsPage = () => {
                 onInput={(e) => setPickerKeyword(e.detail.value)}
                 placeholder="搜索用户名 / 昵称"
                 placeholderClass="text-muted-foreground"
-                adjustPosition={false}
               />
             </View>
 

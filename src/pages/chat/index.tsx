@@ -3034,7 +3034,7 @@ export default function ChatPage() {
                     className="h-full rounded-full"
                     style={{
                       width: `${prog.percent}%`,
-                      backgroundColor: isMine ? '#ffffff' : 'var(--primary)',
+                      backgroundColor: isMine ? '#ffffff' : 'var(--primary, #0ea5e9)',
                       transition: 'width 200ms ease-out',
                     }}
                   />
@@ -3217,7 +3217,7 @@ export default function ChatPage() {
                 }}
                 className="mt-2 rounded-lg px-3 py-2"
                 style={{
-                  backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : 'var(--muted)',
+                  backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : 'var(--muted, #f1f5f9)',
                 }}
               >
                 {isTranscribing ? (
@@ -3255,7 +3255,7 @@ export default function ChatPage() {
                               cycleTranscriptFont();
                             }}
                             className="px-2 py-1 rounded-full active:opacity-60"
-                            style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background)' }}
+                            style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                               {TRANSCRIPT_FONT_LABEL[transcriptFont]}
@@ -3267,7 +3267,7 @@ export default function ChatPage() {
                               copyTranscript(transcript);
                             }}
                             className="flex flex-row items-center gap-1 px-2 py-1 rounded-full active:opacity-60"
-                            style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background)' }}
+                            style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <View className="i-lucide-copy w-3 h-3" />
                             <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
@@ -3288,7 +3288,7 @@ export default function ChatPage() {
                             void handleTranscribe(msg.id);
                           }}
                           className="active:opacity-60 self-start px-3 py-1 rounded-full"
-                          style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.28)' : 'var(--secondary)' }}
+                          style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.28)' : 'var(--secondary, #f1f5f9)' }}
                         >
                           <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-primary'}`}>
                             重新识别
@@ -4001,7 +4001,7 @@ export default function ChatPage() {
             className="px-3 py-1 rounded-full"
             style={{ backgroundColor: 'rgba(220, 38, 38, 0.08)', borderColor: 'rgba(220, 38, 38, 0.4)', borderWidth: '1px' }}
           >
-            <Text className="text-xs leading-none" style={{ color: 'var(--destructive)' }}>取消</Text>
+            <Text className="text-xs leading-none" style={{ color: 'var(--destructive, #dc2626)' }}>取消</Text>
           </View>
         </View>
       )}
@@ -4067,6 +4067,9 @@ export default function ChatPage() {
                 }}
                 onBlur={() => {
                   logDbg('[chat] 输入框失去焦点,当前键盘偏移:', keyboardOffset);
+                  // 同步受控 focus 状态：系统手势/返回键收键盘后若仍为 true，
+                  // 再次点输入框可能因 prop 未变化而不弹键盘
+                  setInputFocus(false);
                 }}
                 onClick={(e) => {
                   logDbg('[chat] 输入框被点击,重置计时器');

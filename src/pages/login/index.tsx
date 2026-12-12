@@ -347,7 +347,7 @@ export default function LoginPage() {
           </View>
           <Text
             className="absolute left-0 right-0 text-center text-lg font-bold text-foreground pointer-events-none"
-            style={{ paddingLeft: `${capsuleRightPadding}px` }}
+            style={{ paddingLeft: `${capsuleRightPadding}px`, paddingRight: `${capsuleRightPadding}px` }}
           >
             {mode === 'signin' ? '登录' : '注册'}
           </Text>

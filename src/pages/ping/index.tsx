@@ -182,7 +182,7 @@ export default function PingPage() {
     } catch (e) {
       console.log('[ping] getMenuButtonBoundingClientRect 异常，回退固定留白');
     }
-  }, [isWeappEnv, sysInfo]);
+  }, [isWeappEnv]);
   console.log('[ping] custom 导航栏生效，状态栏高度:', statusBarHeight, '胶囊右留白:', capsuleRightPadding);
 
   const targetHost = useRef('');
@@ -449,7 +449,7 @@ export default function PingPage() {
     <ErrorBoundary route="pages/ping/index">
     <View className="min-h-screen bg-background flex flex-col px-4 py-6" style={{ paddingTop: `${statusBarHeight + 16}px` }}>
       {/* 标题（custom 导航栏下自绘；标题短，直接全屏居中，无需按胶囊留白） */}
-      <Text className="text-2xl font-bold text-foreground mb-1 text-center">网络诊断台</Text>
+      <Text className="text-2xl font-bold text-foreground mb-1 text-center" style={{ paddingLeft: `${capsuleRightPadding}px`, paddingRight: `${capsuleRightPadding}px` }}>网络诊断台</Text>
       <Text className="text-muted-foreground text-xs mb-5 text-center leading-relaxed">
         输入域名或IP，点击「开始全量诊断」，逐项检测并汇总根因与建议。
       </Text>
