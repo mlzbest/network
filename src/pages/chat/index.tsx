@@ -76,6 +76,7 @@ import LoginDetailSheet from '@/components/login-detail-sheet';
 import StepsCompareCard from '@/components/steps-compare-card';
 import { logDbg } from '@/lib/logger';
 import ErrorBoundary from '@/components/error-boundary';
+import { resolveMediaUrl, useSignedMediaUrl } from '@/lib/signed-media';
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/chat/index';
@@ -108,6 +109,44 @@ const handledWhereIds = new Set<string>();
 
 /** 同一条 where_ack 只处理一次（Realtime 与轮询两条通道会重复送达） */
 const handledWhereAckIds = new Set<string>();
+
+/**
+ * 聊天图片气泡：经签名解析层取可加载地址（开关关时原样直通，零行为变化；
+ * 开关开时先画同尺寸占位，换到短时签名 URL 再挂 Image，避免无签名请求
+ * 403 后被 imgErrorIds 误标「加载失败」）。
+ */
+function SignedChatImage({
+  url,
+  onError,
+  onClick,
+}: {
+  url: string;
+  onError: () => void;
+  onClick: () => void;
+}) {
+  const src = useSignedMediaUrl(url);
+  if (!src) {
+    return (
+      <View
+        className="rounded-lg bg-muted flex items-center justify-center"
+        style={{ width: '160px', height: '120px' }}
+      >
+        <Text className="text-xs text-muted-foreground">加载中…</Text>
+      </View>
+    );
+  }
+  return (
+    <Image
+      src={src}
+      mode="widthFix"
+      lazy-load
+      className="rounded-lg max-w-full"
+      style={{ maxWidth: '200px' }}
+      onError={onError}
+      onClick={onClick}
+    />
+  );
+}
 
 export default function ChatPage() {
   const router = useRouter();
@@ -1740,10 +1779,13 @@ export default function ChatPage() {
       innerAudioContextRef.current.stop();
     }
 
-    // 播放新语音
-    innerAudioContextRef.current.src = url;
-    innerAudioContextRef.current.play();
+    // 播放新语音（地址经签名解析：开关关直通，开关开换短时签名 URL）
     setPlayingVoiceId(messageId);
+    void resolveMediaUrl(url).then((resolved) => {
+      if (!innerAudioContextRef.current) return;
+      innerAudioContextRef.current.src = resolved || url;
+      innerAudioContextRef.current.play();
+    });
 
     innerAudioContextRef.current.onEnded(() => {
       setPlayingVoiceId(null);
@@ -3054,19 +3096,16 @@ export default function ChatPage() {
           );
         }
         return (
-          <Image
-            src={msg.media_url}
-            mode="widthFix"
-            lazy-load
-            className="rounded-lg max-w-full"
-            style={{ maxWidth: '200px' }}
+          <SignedChatImage
+            url={msg.media_url}
             onError={() => setImgErrorIds((prev) => (prev.has(msg.id) ? prev : new Set(prev).add(msg.id)))}
             onClick={() => {
               // 点图放大：小程序端 previewImage 全屏预览（左右滑动看多图、双指缩放）；
               // H5 端该 API 不支持，降级为页面内自绘翻页弹层。
+              // 预览地址同样经签名解析（开关关时直通）。
               const url = msg.media_url;
               if (!url) return;
-              openImageViewer(url);
+              void resolveMediaUrl(url).then((resolved) => openImageViewer(resolved || url));
             }}
           />
         );

@@ -12,6 +12,7 @@ import { uploadToSupabase, publicMediaUrl, getMimeType } from '@/lib/upload';
 import type { FileInput } from '@/lib/upload';
 import { setMediaPickerGrace, endMediaPickerGrace } from '@/lib/shield-state';
 import { logDbg } from './logger';
+import { resolveMediaUrl } from './signed-media';
 
 /** 人类可读的文件大小（B / KB / MB，保留一位小数） */
 export function formatFileSize(bytes: number): string {
@@ -102,7 +103,9 @@ async function probeFileSize(url: string): Promise<number> {
  * 开始置位、整批落定的 finally 释放，期间所有 hide 一律不遮挡；释放后用户
  * 真实切后台照常亮罩（isInMediaPickerGrace 只判定不消费）。
  */
-export async function openFileMessage(url: string, fileName: string): Promise<void> {
+export async function openFileMessage(rawUrl: string, fileName: string): Promise<void> {
+  // 下载地址经签名解析（开关关直通原公开 URL，开关开换短时签名 URL）
+  const url = (await resolveMediaUrl(rawUrl)) || rawUrl;
   const ext = fileExtOf(fileName);
   if (!isH5() && !OPEN_DOC_EXTS.includes(ext)) {
     Taro.showToast({ title: '该格式暂不支持预览，请转发到电脑查看', icon: 'none' });

@@ -43,6 +43,8 @@ declare global {
      * 走承载层，未配置时各调用点自动回落到 `${supabaseUrl}/functions/v1/*`。
      */
     readonly VITE_CLOUD_FN_BASE_URL?: string;
+    /** selfhost 媒体签名 URL 前端开关：'1'/'true' 启用，默认关（见 lib/signed-media.ts） */
+    readonly VITE_MEDIA_SIGNED_URLS?: string;
   }
 
   interface ImportMeta {
