@@ -1,22 +1,15 @@
 #!/usr/bin/env bash
-# 承载层部署脚本：4 个 TCB 函数 + 1 个 Cloudflare Worker
+# 承载层部署脚本：4 个 TCB 函数
 #
 # 前置条件：
 #   TCB（可选）：
 #   1. 已 `tcb login`（腾讯云 TCB CLI，@cloudbase/cli）
 #   2. 每个函数的 tcb.json 里 envVariables 填入真实密钥
 #
-#   Cloudflare（ai-relay Worker 独立上线，不依赖 TCB）：
-#   1. cp ai-relay/.env.cloudflare.example ai-relay/.env.cloudflare.local
-#      填入 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
-#      （或 shell export CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）
-#   2. 可选：扩展 relay 白名单（默认走代码内置 DEFAULT_WHITELIST）
-#
 # 用法：
 #   cd functions-cloud/providers
-#   bash deploy.sh tcb        # 只部署 4 个 TCB 函数
-#   bash deploy.sh workers    # 只部署 ai-relay Worker（不依赖 TCB，可独立先上线）
-#   bash deploy.sh all        # 全部
+#   bash deploy.sh tcb        # 部署 4 个 TCB 函数
+#   bash deploy.sh tcb asr    # 只部署单个函数
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -97,62 +90,12 @@ deploy_tcb() {
   echo "============================================================"
 }
 
-# ── Cloudflare：ai-relay Worker（不依赖 TCB，可独立上线）──
-deploy_workers() {
-  cd ai-relay
-
-  # 从 .env.cloudflare.local 读凭证（若存在）
-  if [[ -f .env.cloudflare.local ]]; then
-    echo ">>> 读取 .env.cloudflare.local 凭证 ..."
-    # 仅 source 这两行，避免把其它内容带进环境
-    set -a
-    # shellcheck disable=SC1091
-    source .env.cloudflare.local
-    set +a
-  fi
-
-  if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
-    echo "!!! 缺少 CLOUDFLARE_API_TOKEN"
-    echo "    请: cp .env.cloudflare.example .env.cloudflare.local 并填入真实 token + account_id"
-    echo "    或: export CLOUDFLARE_API_TOKEN=xxx && export CLOUDFLARE_ACCOUNT_ID=xxx"
-    exit 1
-  fi
-  if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-    echo ">>> 部署 ai-relay Worker（account=${CLOUDFLARE_ACCOUNT_ID}）..."
-    DEPLOY_OUT="$(npx -y wrangler deploy --account-id "${CLOUDFLARE_ACCOUNT_ID}" 2>&1)"
-  else
-    echo ">>> 部署 ai-relay Worker（未指定 account，走 wrangler login 态）..."
-    DEPLOY_OUT="$(npx -y wrangler deploy 2>&1)"
-  fi
-  echo "${DEPLOY_OUT}" | tail -30
-
-  # 抓 Worker 公网 URL（形如 https://ai-relay.<account>.workers.dev）
-  WORKER_URL="$(echo "${DEPLOY_OUT}" | grep -oE 'https://ai-relay\.[a-z0-9-]+\.workers\.dev' | head -1 || true)"
-  if [[ -n "${WORKER_URL}" ]]; then
-    echo ""
-    echo "============================================================"
-    echo "✅ ai-relay Worker 已上线：${WORKER_URL}"
-    echo ""
-    echo "请把下面两行填进前端 .env 和 .env.miniprogram（去掉注释、填真实值）："
-    echo "  VITE_CLOUD_FN_RELAY_URL=\"${WORKER_URL}\""
-    echo "============================================================"
-  else
-    echo ""
-    echo "⚠️  未能自动抓到 Worker URL（wrangler 日志格式可能变化），请手动从上方日志里找"
-    echo "   形如 https://ai-relay.<account>.workers.dev 的地址，填入 .env 的 VITE_CLOUD_FN_RELAY_URL"
-  fi
-  cd ..
-}
-
-case "${1:-all}" in
+case "${1:-tcb}" in
   tcb) deploy_tcb "${1}" "${2:-}" ;;
-  workers) deploy_workers ;;
-  all) deploy_tcb "${1}" "${2:-}"; deploy_workers ;;
-  *) echo "用法: $0 [tcb|workers|all] [可选:只部署某个 TCB 函数名，如 asr]"; exit 1 ;;
+  *) echo "用法: $0 [tcb] [可选:只部署某个 TCB 函数名，如 asr]"; exit 1 ;;
 esac
 
 echo ""
-echo "📌 回填前端 URL 后可真机验收（DEPLOY.md 第四节验收对照表）："
+echo "📌 回填前端 URL 后可真机验收（DEPLOY.md 验收对照表）："
 echo "  TCB 网关 URL  → VITE_CLOUD_FN_BASE_URL"
-echo "  Worker URL    → VITE_CLOUD_FN_RELAY_URL"
-echo "  注释掉任一 URL → 自动回落旧 supabaseUrl + /functions/v1/* 网关"
+echo "  注释掉该 URL → 自动回落旧 supabaseUrl + /functions/v1/* 网关"

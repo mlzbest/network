@@ -27,7 +27,7 @@ pnpm validate         # 唯一校验入口：eslint(零警告) + tsc，输出务
   容器编排见 `docker-compose*.yml` 与 `Caddyfile`。
 - **cloud**：WorkBuddy Cloud SDK 预留分支，`signUp` 强制 OTP 无法承载纯账密注册，当前不可用，仅作移植预留。
 
-外部能力（ASR/SMTP/诊断/逆地理/relay）走 `VITE_CLOUD_FN_*` 承载层，未配置时回落 `/functions/v1/*`。
+外部能力（ASR/SMTP/诊断/逆地理）走 `VITE_CLOUD_FN_BASE_URL` 承载层，未配置时回落 `/functions/v1/*`。
 
 ## 部署顺序（重要）
 

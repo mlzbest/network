@@ -1,31 +1,16 @@
-# ASR / 找回密码邮件 —— 外部承载说明
+# ASR 外部承载说明
 
-## 为什么保留外部承载
+语音转文字有双份实现，契约一致（`{ asr: true, audioUrl }` → `{ text }`）：
 
-| 能力 | 依赖 | WorkBuddy Cloud 是否有等价面 |
-|------|------|-----------------------------|
-| 百度短语音识别（`/vop/server_api`） | 百度 OAuth AK/SK + 30 天 token 缓存 | ❌（第三方密钥白名单在 Deno env） |
-| OpenAI 兼容 `/audio/transcriptions` | 外部 baseUrl + Bearer Key | ❌（白名单校验在 Deno env） |
-| 找回密码 SMTP 投递 | RECOVERY_SMTP_* 环境变量 | ❌（Deno.connect / connectTls） |
-| Meoo AI 平台通道（`/meoo-ai/compatible-mode/v1/chat/completions`） | MEOO_PROJECT_API_KEY | ✅ → 已切 `cloudLlm.chat` |
-| 第三方 relay 通道 | 客户端传的 baseUrl + apiKey | ❌（白名单在 Deno env） |
+- 承载层：`providers/asr/index.ts`（TCB Node.js），前端配 `VITE_CLOUD_FN_BASE_URL` 时走 `/asr`
+- 回落：`functions/ai-chat/index.ts` 的 asr 分支（该函数只剩 ASR，文本/relay 已删）
 
-## 外部承载候选
+双供应商路由：配 `BAIDU_API_KEY`+`BAIDU_SECRET_KEY` 走百度短语音识别
+（仅 pcm/wav/amr/m4a，按字节嗅探真实格式）；否则走 OpenAI 兼容
+`/audio/transcriptions`（`ASR_BASE_URL`/`ASR_API_KEY`/`ASR_MODEL`，
+基址须 https 且命中服务商白名单）。密钥只在服务端环境变量。
 
-- **腾讯云 TCB（云函数）**：与微信生态契合，`wx.getAccountInfoSync` 直读，环境变量注入方便
-- **阿里云函数计算 FC**：境内延迟最优，支持 SMTP 出站（需 VPC）
-- **Cloudflare Workers**：免费额度最高，但境内延迟不可控；建议仅承载 relay/地理
-
-## 调用侧契约
-
-外部承载部署完成后，**前端调用路径不变**（仍打 `functions/*` 网关），由网关侧把流量转发到外部承载。
-本迁移期（Task #5 本地测试阶段）调用侧：
-- `src/api/asr.ts` → 仍走 `supabaseUrl + /functions/v1/ai-chat`（asr=true 分支）
-- `src/api/auth.ts` 的 `sendPasswordRecoveryCode` → 仍走 `supabaseUrl + /functions/v1/set-account-email`
-- `src/api/net-diagnose.ts` → 仍走 `supabaseUrl + /functions/v1/net-diagnose`
-- `src/api/geocode.ts` → 仍走 `supabaseUrl + /functions/v1/net-diagnose`（geocode-reverse 分支）
-
-## 验收
-
-外部承载部署完成后，把以上 4 个调用点的 `AI_CHAT_URL` / `FUNCTION_URL` 等常量切到外部网关 URL，并在
-`functions-cloud/` 对应文件里把 `*_EXTERNAL_REQUIRED` 置 false。
+安全约束（双份同步）：audioUrl 必须命中自有存储域名后缀 + `chat-media`
+桶 public 路径；下载与上游请求做私网/保留地址拦截（含 DNS 解析后校验与
+重定向逐跳校验，Edge 内网存储兜底地址除外）；进程内限流。平台差异：
+Edge 版多一条内网存储兜底下载，TCB 版只有公网直链。

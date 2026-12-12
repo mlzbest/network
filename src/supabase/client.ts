@@ -9,8 +9,8 @@
  * 体系（以及与之绑定的历史数据、RLS、Realtime），鉴权 / 数据 / 存储 / Realtime
  * 主栈默认使用 Meoo Cloud 的 Supabase 网关。
  *
- * 承载层（Task #8/#9）不受影响：ASR / SMTP 找回密码 / 网络诊断 / 逆地理 / relay
- * 仍通过 `VITE_CLOUD_FN_BASE_URL` / `VITE_CLOUD_FN_RELAY_URL` 走 TCB / Cloudflare，
+ * 承载层（Task #8/#9）不受影响：ASR / SMTP 找回密码 / 网络诊断 / 逆地理
+ * 仍通过 `VITE_CLOUD_FN_BASE_URL` 走 TCB，
  * 未配置时才回落到旧的 `${supabaseUrl}/functions/v1/*`。
  *
  * 切回 WorkBuddy Cloud：设置 `VITE_AUTH_BACKEND=cloud`。该模式下注册需先完成
@@ -56,12 +56,10 @@ declare global {
     readonly VITE_SELFHOST_API_BASE?: string;
     /**
      * Task #8/#9：承载层网关 URL（TCB / Cloudflare Workers 部署后填入）。
-     * 配置后 5 类外部依赖能力（ASR / SMTP 找回密码 / 网络诊断 / 逆地理 / relay）
+     * 配置后 4 类外部依赖能力（ASR / SMTP 找回密码 / 网络诊断 / 逆地理）
      * 走承载层，未配置时各调用点自动回落到 `${supabaseUrl}/functions/v1/*`。
      */
     readonly VITE_CLOUD_FN_BASE_URL?: string;
-    /** 承载层 relay 专用 URL（Cloudflare Workers），独立于 TCB 网关。 */
-    readonly VITE_CLOUD_FN_RELAY_URL?: string;
   }
 
   interface ImportMeta {
@@ -131,13 +129,7 @@ export function resolveCloudFnUrl(fnName: string, legacyFnName: string): string 
   return `${supabaseUrl}/functions/v1/${legacyFnName}`;
 }
 
-/** relay 通道：已配置走 Cloudflare Workers，否则回落旧 ai-chat 的 relay 分支 */
-export function resolveRelayUrl(): string {
-  const raw = import.meta.env.VITE_CLOUD_FN_RELAY_URL;
-  return raw ? raw.replace(/\/+$/, '') : `${supabaseUrl}/functions/v1/ai-chat`;
-}
-
-// 重新导出适配层符号，供 cloud 模式与 cloud-fn-adapter 使用
+// 重新导出适配层符号，供 cloud 模式使用
 export {
   cloudAuth,
   cloudLlm,

@@ -6,5 +6,5 @@
 - `VITE_AUTH_BACKEND=cloud` 切到 WorkBuddy Cloud SDK（见 `cloud-adapter.ts`）。注意该平台 `signUp` 强制要求 OTP 换来的 `verificationToken`，**不支持纯用户名密码注册**，当前业务 UI 不能启用。
 - Database / Auth / Storage / Realtime 统一使用 `client.ts` 导出的 `supabase`。
 - 云函数或 `Taro.request` 直连网关时，URL 基于 `supabaseUrl`，且必须带 `apikey`、`Authorization`（有会话时）和 **`OneDay-App-Id`** 三个头；缺 `OneDay-App-Id` 时 `/auth/v1/signup` 会返回空 400。
-- ASR / SMTP 找回密码 / 网络诊断 / 逆地理 / relay 等外部能力走承载层，用 `resolveCloudFnUrl()` / `resolveRelayUrl()` 取 URL；未配置 `VITE_CLOUD_FN_*` 时自动回落 `${supabaseUrl}/functions/v1/*`。
+- ASR / SMTP 找回密码 / 网络诊断 / 逆地理等外部能力走承载层，用 `resolveCloudFnUrl()` 取 URL；未配置 `VITE_CLOUD_FN_BASE_URL` 时自动回落 `${supabaseUrl}/functions/v1/*`。
 - weapp 构建把 `@supabase/supabase-js` alias 成 `supabase-wechat-js`（见 `config/index.ts`），小程序端无需手写 fetch/storage polyfill。

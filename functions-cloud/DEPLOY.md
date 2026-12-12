@@ -1,6 +1,6 @@
 # 承载层部署操作手册
 
-> Task #10：把 4 个 TCB 函数 + 1 个 Cloudflare Worker 真正部署到云上，前端填入真实 URL 后可真机验收。
+> 把 4 个 TCB 函数部署到云上，前端填入真实 URL 后可真机验收。（ai-relay 已随 AI 功能下线删除，无消费者。）
 > 源码与配置已就绪（`providers/*`），本手册只讲「怎么把密钥填进去 + 怎么跑部署 + 怎么验」。
 
 ## 〇、部署前置清单（先备齐再跑脚本）
@@ -11,9 +11,9 @@
 | `BAIDU_API_KEY` / `BAIDU_SECRET_KEY` | 百度智能云控制台（短语音识别 server_api） | asr tcb.json | 走百度通道时必需 |
 | `ASR_BASE_URL` / `ASR_API_KEY` / `ASR_MODEL` | 自建或第三方 OpenAI 兼容 ASR | asr tcb.json | 走 OpenAI 兼容通道时必需（与百度二选一） |
 | `RECOVERY_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `RECOVERY_MAIL_FROM` | 自建 SMTP 或第三方邮件服务 | smtp-recovery tcb.json | 找回密码功能必需 |
+| `RECOVERY_CODE_PEPPER` | 自生成随机串 | smtp-recovery tcb.json + Edge set-account-email Secret（同值） | 发信走承载层、校验走 Edge 时必需（否则两侧 pepper 不一致）；不配则承载层用 `RECOVERY_SMTP_PASS` 派生、Edge 用 service_role，互不兼容 |
 | `AMAP_WEB_KEY` | 高德开放平台（Web 服务 Key） | reverse-geocode tcb.json | 逆地理功能必需 |
 | `PROBE_17CE_TOKEN` | 17CE 云监测（可选增强源） | net-diagnose tcb.json | 可选（Globalping 免费） |
-| `RELAY_WHITELIST` | JSON 数组字符串（relay 白名单 host） | ai-relay wrangler secret | 可选（未配走代码内置默认白名单） |
 
 ## 一、部署 4 个 TCB 函数
 
@@ -93,41 +93,15 @@ curl -X POST -H 'Content-Type: application/json' \
 
 ### 7. 渐进式切换（只部署了部分函数时）
 
-`VITE_CLOUD_FN_BASE_URL` 一旦填写，**5 类能力会一起切到 TCB**，未部署的函数会 404。
+`VITE_CLOUD_FN_BASE_URL` 一旦填写，**4 类能力会一起切到 TCB**，未部署的函数会 404。
 所以 4 个函数没全部上线前不要填它，保持注释即可自动回落旧 `supabaseUrl + /functions/v1/*`。
 待全部部署完再一次性填域名，并跑第三节的验收对照表。
 
-## 二、部署 1 个 Cloudflare Worker（ai-relay）
-
-### 1. 登录 wrangler
-```bash
-npx -y wrangler login        # 浏览器授权
-# 或 CI：export CLOUDFLARE_API_TOKEN=xxx
-```
-
-### 2. （可选）注入 relay 白名单
-```bash
-cd functions-cloud/providers/ai-relay
-npx -y wrangler secret put RELAY_WHITELIST
-# 粘贴 JSON 数组字符串，如 ["deepseek.com","moonshot.ai","openai.com"]
-# 不注入也行——代码内置 DEFAULT_WHITELIST 兜底
-```
-
-### 3. 部署
-```bash
-cd functions-cloud/providers/ai-relay
-npx -y wrangler deploy
-# 部署后控制台会打印 Worker 公网 URL，形如：
-#   https://ai-relay.<account>.workers.dev
-```
-**`VITE_CLOUD_FN_RELAY_URL` 填这个 URL（不含尾斜杠）**。
-
-## 三、前端填入真实 URL
+## 二、前端填入真实 URL
 
 1. `.env`（H5/Web）：
    ```
-   VITE_CLOUD_FN_BASE_URL="https://<region>.tcb.qcloudapi.com/cloudfunctions/prod-xxx"
-   VITE_CLOUD_FN_RELAY_URL="https://ai-relay.<account>.workers.dev"
+   VITE_CLOUD_FN_BASE_URL="https://<env-id>.service.tcloudbase.com"
    ```
 2. `.env.miniprogram`（微信/钉钉/抖音）：同值。
 3. 构建 + 真机：
@@ -137,7 +111,7 @@ npx -y wrangler deploy
    pnpm build:douyin      # 抖音（Task #11 加）
    ```
 
-## 四、真机验收（5 类能力走承载层）
+## 三、真机验收（4 类能力走承载层）
 
 | 能力 | 操作 | 期望 |
 |------|------|------|
@@ -145,17 +119,16 @@ npx -y wrangler deploy
 | 2. 找回密码 | 登录页「忘记密码」→ 输邮箱 → 收验证码 → 重置 | 邮箱收到验证码邮件，重置成功 |
 | 3. 网络诊断 | 诊断页跑 9 项 | 每项出结果，console 看到 `<tcb-gateway>/net-diagnose` 命中 |
 | 4. 逆地理 | 轨迹页定位点 | 地点名/地址回填，控制台 `<tcb-gateway>/reverse-geocode` |
-| 5. relay | AI 聊天页配自定义模型（如 DeepSeek） | SSE 流正常，请求打到 `<relay-url>`（Workers） |
 
-**回落验证**：注释掉 `.env` 里两行 `VITE_CLOUD_FN_*` → 重新 build → 5 类能力自动走旧
+**回落验证**：注释掉 `.env` 里 `VITE_CLOUD_FN_BASE_URL` → 重新 build → 4 类能力自动走旧
 `supabaseUrl + /functions/v1/*` 网关（混合期兜底），证明回落契约有效。
 
-## 五、回滚
+## 四、回滚
 
-- 承载层异常：把 `.env` / `.env.miniprogram` 的 `VITE_CLOUD_FN_*` 注释掉即可，零代码改动回落旧网关。
-- 单个函数异常：`tcb fn log <name>` 看日志；`wrangler tail` 看 Worker 日志。
+- 承载层异常：把 `.env` / `.env.miniprogram` 的 `VITE_CLOUD_FN_BASE_URL` 注释掉即可，零代码改动回落旧网关。
+- 单个函数异常：`tcb fn log <name>` 看日志。
 
-## 六、部署失败常见坑
+## 五、部署失败常见坑
 
 | 现象 | 原因 | 解法 |
 |------|------|------|
@@ -163,5 +136,3 @@ npx -y wrangler deploy
 | asr 返回 `ASR_NOT_CONFIGURED` | 百度/OpenAI 兼容两套密钥都没配 | 至少配一套（`BAIDU_*` 或 `ASR_*`） |
 | smtp-recovery 返回 `DB_ERROR` | WorkBuddy SDK 在 TCB 跑不通 / `WX_CLOUD_*` 没配 | 确认 `WX_CLOUD_ENDPOINT` 在 TCB 可达；SDK 若拉不起，临时把发信改为不反查 profiles（直接按 email 发，校验通道在 cloudAuth 兜底） |
 | reverse-geocode 返回 501 | `AMAP_WEB_KEY` 没配 | 高德开放平台申请 Web 服务 Key 填进 tcb.json |
-| relay 400「地址不合法」 | 客户端 baseUrl 不在白名单 | 把目标域名加进 `RELAY_WHITELIST`（或代码 DEFAULT_WHITELIST） |
-| Worker 部署报 `compatibility_date` 过期 | wrangler.toml 的 date 太旧 | 改成最近稳定日期（如 2026-01-01） |

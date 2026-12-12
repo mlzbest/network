@@ -10,7 +10,7 @@
 - `profiles-store`：全局唯一资料真源，模块加载即 hydrate 本地缓存；`ensure` 命中即返回、缺失批量补拉；末尾有 profiles 表全局 Realtime 订阅（`payload.new` 直接 upsert，零网络往返）
 - `messages-store`：消息快照缓存按「用户+会话」隔离（`chat_msg_cache_${uid}_${cid}`，上限 100 条）；`receiveMessage` 带 100ms 批量合并窗口，连发多条只触发一次 setState
 - Realtime 三层订阅：① app.tsx 全局 messages INSERT（登录态就绪才建，登出即停）② chats 页（conversations UPDATE + messages INSERT 双通道，300ms 防抖）③ chat 页（本会话 INSERT/UPDATE + typing broadcast）
-- 鉴权/数据默认走 Meoo Cloud Supabase 网关（`VITE_AUTH_BACKEND=legacy`）：账号是「用户名 + 密码 + `{username}@meoo.local` 占位邮箱」，所有请求必须带 `OneDay-App-Id` 头（缺了 `/auth/v1/signup` 返回空 400）。`cloud` 模式走 WorkBuddy Cloud SDK，但其 `signUp` 强制 OTP，无法承载纯账密注册，仅作云端移植预留。ASR/SMTP/诊断/逆地理/relay 等外部能力仍走 `VITE_CLOUD_FN_*` 承载层，未配置才回落 `/functions/v1/*`。
+- 鉴权/数据默认走 Meoo Cloud Supabase 网关（`VITE_AUTH_BACKEND=legacy`）：账号是「用户名 + 密码 + `{username}@meoo.local` 占位邮箱」，所有请求必须带 `OneDay-App-Id` 头（缺了 `/auth/v1/signup` 返回空 400）。`cloud` 模式走 WorkBuddy Cloud SDK，但其 `signUp` 强制 OTP，无法承载纯账密注册，仅作云端移植预留。ASR/SMTP/诊断/逆地理等外部能力仍走 `VITE_CLOUD_FN_BASE_URL` 承载层，未配置才回落 `/functions/v1/*`。
 
 ## What Didn't Work
 - ❌ 用 `Taro.showActionSheet` 展示动态列表（如全部联系人）→ H5 与微信小程序都硬限 `itemList` 最多 6 项，超过直接 fail 且不弹任何东西；若 `fail` 回调只处理 cancel 就变成「点按钮毫无反应」→ 动态列表一律用自定义可滚动弹层（居中卡片，避开 tabBar 原生层级）
