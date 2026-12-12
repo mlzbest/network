@@ -159,3 +159,6 @@ deploy/cloudflare/.wrangler/
 
 # deploy/switch-backend.mjs 切换前的原文件备份（可能含真实密钥，禁止入库）
 deploy/.backups/
+
+# 根目录一次性上传脚本（曾含明文密钥，禁止再入库；正式上传走 deploy/upload-miniprogram.mjs）
+/upload_*.js
