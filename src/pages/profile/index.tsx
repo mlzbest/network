@@ -33,6 +33,7 @@ import { reportPresence } from '@/lib/presence';
 import { clearPresenceQueue } from '@/lib/presence-queue';
 import ErrorBoundary from '@/components/error-boundary';
 import ErrorLogPanel from '@/components/error-log-panel';
+import { useThemeClass, useThemeStore, type ThemePreference } from '@/store/theme-store';
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/profile/index';
@@ -89,6 +90,9 @@ function resolveAppVersion(): { text: string; source: string; raw: string } {
 }
 
 export default function ProfilePage() {
+  const themeClass = useThemeClass();
+  const themePreference = useThemeStore((st) => st.preference);
+  const setThemePreference = useThemeStore((st) => st.setPreference);
   const { user, loaded, signOut, updatePassword, updateEmail } = useAuthStore();
   // 120秒无操作自动返回 ping 页：起点/代次统一由模块级 page-guard 管理，
   // 组件内只持有本实例代次号（旧实例补跑一律静默忽略，防误踢新页面）。
@@ -593,7 +597,7 @@ export default function ProfilePage() {
 
   if (!loaded) {
     return (
-      <View className="min-h-screen bg-background flex items-center justify-center">
+      <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
         <Text className="text-muted-foreground">加载中...</Text>
       </View>
     );
@@ -639,7 +643,7 @@ export default function ProfilePage() {
   return (
     <ErrorBoundary route="pages/profile/index">
     <PrivacyShield>
-    <View className="min-h-screen bg-background flex flex-col items-center px-6" style={{ paddingTop: `${statusBarHeight + 48}px` }}>
+    <View className={`min-h-screen bg-background flex flex-col items-center px-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 48}px` }}>
       <View className="w-20 h-20 rounded-full bg-secondary flex items-center justify-center mb-4 overflow-hidden" onClick={handleChangeAvatar}>
         {myProfile?.avatar_url ? (
           <Image src={myProfile.avatar_url} className="w-20 h-20" mode="aspectFill" />
@@ -711,15 +715,42 @@ export default function ProfilePage() {
           className="w-5 h-5 rounded shrink-0 flex items-center justify-center border"
           style={
             myProfile?.hide_presence
-              ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
-              : { borderColor: 'rgba(120, 120, 128, 0.35)' }
+              ? { backgroundColor: 'var(--info, #2563eb)', borderColor: 'var(--info, #2563eb)' }
+              : { borderColor: 'var(--border, #e2e8f0)' }
           }
           onClick={(e) => {
             e.stopPropagation();
             openPresenceModal();
           }}
         >
-          {myProfile?.hide_presence ? <View className="i-lucide-check w-4 h-4 text-white" /> : null}
+          {myProfile?.hide_presence ? <View className="i-lucide-check w-4 h-4 text-info-foreground" /> : null}
+        </View>
+      </View>
+
+      {/* 外观：跟随系统 / 浅色 / 深色三段选择（设备级偏好，存本地不绑账号） */}
+      <View className="w-full bg-card border border-border rounded-lg px-4 py-3 mt-4">
+        <Text className="text-xs text-muted-foreground">外观</Text>
+        <View className="flex flex-row bg-secondary rounded-lg p-1 mt-2">
+          {(
+            [
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+            ] as { value: ThemePreference; label: string }[]
+          ).map((opt) => {
+            const selected = themePreference === opt.value;
+            return (
+              <View
+                key={opt.value}
+                className={`flex-1 rounded-md py-2 flex items-center justify-center ${selected ? 'bg-primary' : ''}`}
+                onClick={() => setThemePreference(opt.value)}
+              >
+                <Text className={selected ? 'text-primary-foreground text-sm font-medium' : 'text-muted-foreground text-sm'}>
+                  {opt.label}
+                </Text>
+              </View>
+            );
+          })}
         </View>
       </View>
 
@@ -757,7 +788,7 @@ export default function ProfilePage() {
       {nickModalVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={closeNickModal}
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
@@ -799,7 +830,7 @@ export default function ProfilePage() {
       {emailModalVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={closeEmailModal}
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
@@ -843,7 +874,7 @@ export default function ProfilePage() {
       {clearModalVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={closeClearModal}
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
@@ -885,7 +916,7 @@ export default function ProfilePage() {
                 className="flex-1 bg-destructive rounded-lg py-3 flex items-center justify-center"
                 onClick={handleConfirmClear}
               >
-                <Text className="text-white font-medium">确认清除</Text>
+                <Text className="text-destructive-foreground font-medium">确认清除</Text>
               </View>
             </View>
           </View>
@@ -896,7 +927,7 @@ export default function ProfilePage() {
       {presenceModalVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={closePresenceModal}
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
@@ -933,7 +964,7 @@ export default function ProfilePage() {
       {pwdModalVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={closePwdModal}
         >
           <View

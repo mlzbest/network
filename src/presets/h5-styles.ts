@@ -42,12 +42,36 @@ vite-error-overlay::part(window) {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.2);
+  background: var(--border, #e2e8f0);
   border-radius: 2px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--muted-foreground, #64748b);
+}
+
+/* H5 深色适配：页面外底色（过滚动区）与底部 tabbar 跟随 token。
+   手动偏好靠 documentElement 的 .theme-dark/.theme-light（theme-store 同步），
+   跟随系统靠 app.css 的 prefers-color-scheme 媒体查询，此处只消费变量。 */
+body {
+  background-color: var(--background, #ffffff);
+  color: var(--foreground, #0f172a);
+}
+
+.weui-tabbar {
+  background-color: var(--card, #ffffff) !important;
+}
+
+.weui-tabbar:before {
+  border-top-color: var(--border, #e2e8f0) !important;
+}
+
+.weui-tabbar__label {
+  color: var(--muted-foreground, #64748b) !important;
+}
+
+.weui-tabbar__item_on .weui-tabbar__label {
+  color: var(--wechat, #07c160) !important;
 }
 
 /* H5 顶部 navbar / 底部 tabbar 高度变量（无对应栏时为 0） */

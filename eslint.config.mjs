@@ -55,6 +55,27 @@ const tabbarIconExistPlugin = {
             const v = node.value;
             if (v.type !== 'Literal' || typeof v.value !== 'string') return;
             const p = v.value;
+            // 深色模式：iconPath 可为 theme.json 变量引用（@tabIconChats），
+            // 展开 light/dark 两套值逐一校验 PNG + 文件存在。
+            if (p.startsWith('@')) {
+              let theme = {};
+              try {
+                theme = JSON.parse(fs.readFileSync(path.resolve(srcDir, 'theme.json'), 'utf8'));
+              } catch {
+                context.report({ node: v, message: `tabBar 图标变量 "${p}" 无法解析：src/theme.json 读取失败` });
+                return;
+              }
+              for (const mode of ['light', 'dark']) {
+                const rel = theme?.[mode]?.[p.slice(1)];
+                if (typeof rel !== 'string' || !/\.png$/i.test(rel) || !fs.existsSync(path.resolve(srcDir, rel))) {
+                  context.report({
+                    node: v,
+                    message: `tabBar 图标变量 "${p}" 在 theme.json ${mode} 套中缺失或文件不存在: "${rel}"`,
+                  });
+                }
+              }
+              return;
+            }
             if (!/\.png$/i.test(p)) {
               context.report({
                 node: v,

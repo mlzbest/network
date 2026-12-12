@@ -1,4 +1,8 @@
 export default defineAppConfig({
+  // 深色模式（原生层）：window/tabBar 颜色与图标走 theme.json 变量（@xxx），
+  // 系统深色时微信自动取 dark 套；页面内颜色走 app.css token，两套需同批维护。
+  darkmode: true,
+  themeLocation: 'theme.json',
   // 按需注入：非入口页 JS（约 264KB）延迟到 navigate 时注入，冷启动只解析入口所需
   lazyCodeLoading: 'requiredComponents',
   pages: [
@@ -17,10 +21,11 @@ export default defineAppConfig({
     'pages/location-track/index',
   ],
   window: {
-    backgroundTextStyle: 'light',
-    navigationBarBackgroundColor: '#fff',
+    backgroundTextStyle: '@bgTxtStyle',
+    backgroundColor: '@bgColor',
+    navigationBarBackgroundColor: '@navBgColor',
     navigationBarTitleText: '检测网络',
-    navigationBarTextStyle: 'black'
+    navigationBarTextStyle: '@navTxtStyle'
   },
   // ===== 位置能力声明（聊天「发送位置」功能）=====
   // ✅ 这里**只允许**出现下面这 8 个地理位置类接口名，且**不带 `wx.` 前缀**：
@@ -79,21 +84,24 @@ export default defineAppConfig({
   //   },
   // },
   tabBar: {
-    color: '#999999',
-    selectedColor: '#07c160',
-    backgroundColor: '#ffffff',
+    color: '@tabBarColor',
+    selectedColor: '@tabBarSelectedColor',
+    backgroundColor: '@tabBarBgColor',
+    // Taro 类型未给 borderStyle 放开 @变量（navigationBarTextStyle 已放开），
+    // 运行时值仍是 theme.json 变量引用，仅类型层断言绕过。
+    borderStyle: '@tabBarBorderStyle' as 'black',
     list: [
       {
         pagePath: 'pages/chats/index',
         text: '会话',
-        iconPath: './assets/tabbar/message-square.png',
-        selectedIconPath: './assets/tabbar/message-square-active.png',
+        iconPath: '@tabIconChats',
+        selectedIconPath: '@tabIconChatsActive',
       },
       {
         pagePath: 'pages/profile/index',
         text: '我的',
-        iconPath: './assets/tabbar/user.png',
-        selectedIconPath: './assets/tabbar/user-active.png',
+        iconPath: '@tabIconProfile',
+        selectedIconPath: '@tabIconProfileActive',
       },
     ],
   },

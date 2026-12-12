@@ -5,6 +5,7 @@ import { useAuthStore, warmupAuthStore } from '@/store/auth-store';
 import { warmupProfilesStore } from '@/store/profiles-store';
 import { useChatsStore } from '@/store/chats-store';
 import { useMessagesStore } from '@/store/messages-store';
+import { initTheme } from '@/store/theme-store';
 import '@/app.css';
 import { recordHeartbeat } from '@/api/profiles';
 // 冷启动即加载鉴权与资料 store 模块。注意：光靠副作用 import 是不够的——
@@ -25,6 +26,10 @@ import { Preset } from './presets';
 // 那一刻已经建好。补丁现在直接包装这个已存在的实例，越早装越好——放在 useLaunch
 // 里虽然也能生效（实例是同一个），但顶层安装能覆盖「useLaunch 之前就发生的 close」。
 patchRealtimeSocket();
+
+// 主题监听尽早注册（模块顶层）：preference/resolved 已在 theme-store 模块加载时
+// 同步读缓存确定，这里只挂系统主题变化监听（幂等），保证首帧前主题已定、无闪烁。
+initTheme();
 
 /**
  * 把「未处理 Promise 拒绝」的 reason 转成可读字符串。

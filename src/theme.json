@@ -1,0 +1,30 @@
+{
+  "light": {
+    "navBgColor": "#ffffff",
+    "navTxtStyle": "black",
+    "bgColor": "#ffffff",
+    "bgTxtStyle": "light",
+    "tabBarColor": "#999999",
+    "tabBarSelectedColor": "#07c160",
+    "tabBarBgColor": "#ffffff",
+    "tabBarBorderStyle": "black",
+    "tabIconChats": "./assets/tabbar/message-square.png",
+    "tabIconChatsActive": "./assets/tabbar/message-square-active.png",
+    "tabIconProfile": "./assets/tabbar/user.png",
+    "tabIconProfileActive": "./assets/tabbar/user-active.png"
+  },
+  "dark": {
+    "navBgColor": "#1a1d23",
+    "navTxtStyle": "white",
+    "bgColor": "#0f1115",
+    "bgTxtStyle": "dark",
+    "tabBarColor": "#a1a1aa",
+    "tabBarSelectedColor": "#2ee06f",
+    "tabBarBgColor": "#1a1d23",
+    "tabBarBorderStyle": "white",
+    "tabIconChats": "./assets/tabbar/message-square-dark.png",
+    "tabIconChatsActive": "./assets/tabbar/message-square-active-dark.png",
+    "tabIconProfile": "./assets/tabbar/user-dark.png",
+    "tabIconProfileActive": "./assets/tabbar/user-active-dark.png"
+  }
+}

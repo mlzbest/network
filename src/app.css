@@ -33,9 +33,21 @@ page {
   animation: msg-sending-spin 1s linear infinite;
 }
 
-/* 通用语义色 token，可通过 Tailwind 工具类（bg-primary / text-foreground 等）使用 */
+/*
+ * 通用语义色 token，可通过 Tailwind 工具类（bg-primary / text-foreground 等）使用。
+ * 主题机制（深色模式基础设施）：
+ * - 默认跟随系统：@media (prefers-color-scheme: dark) 下 :root,page 覆盖为深色值
+ *   （微信 darkmode + H5 通用），零 JS、首帧即对、无闪烁；
+ * - 手动覆盖：页面根节点加 .theme-dark / .theme-light 重定义同一套 token。
+ *   变量靠「更近祖先继承」生效：根 View 上的 .theme-light 定义离内容更近，
+ *   故手动浅色能压过系统深色的媒体查询，反之亦然；
+ * - ⚠️ .theme-dark 与 @media dark 两处深色值必须保持一致（WXSS 不支持 @apply，
+ *   只能老实重复）：改深色值时两处同步改；.theme-light 与浅色 :root,page 同理。
+ * - 所有 var() 引用带浅色 fallback，token 缺失时退回浅色现状（零回退）。
+ */
 :root,
 page {
+  color-scheme: light;
   --background: #ffffff;
   --foreground: #0f172a;
   --card: #ffffff;
@@ -55,8 +67,29 @@ page {
   --border: #e2e8f0;
   --input: #e2e8f0;
   --ring: #0ea5e9;
-  --radius: 8px;
   --wechat: #07c160;
+  --success: #16a34a;
+  --success-foreground: #ffffff;
+  --success-soft: rgba(22, 163, 74, 0.08);
+  --success-border: rgba(22, 163, 74, 0.4);
+  --warning: #d97706;
+  --warning-foreground: #ffffff;
+  --warning-soft: rgba(217, 119, 6, 0.08);
+  --warning-border: rgba(217, 119, 6, 0.4);
+  --info: #2563eb;
+  --info-foreground: #ffffff;
+  --info-soft: rgba(37, 99, 235, 0.08);
+  --info-border: rgba(37, 99, 235, 0.4);
+  --destructive-soft: rgba(220, 38, 38, 0.08);
+  --destructive-border: rgba(220, 38, 38, 0.4);
+  --primary-soft: rgba(14, 165, 233, 0.08);
+  --primary-border: rgba(14, 165, 233, 0.4);
+  --overlay: rgba(0, 0, 0, 0.5);
+  --bubble-mine: #0ea5e9;
+  --bubble-mine-foreground: #ffffff;
+  --bubble-other: #ffffff;
+  --bubble-other-foreground: #0f172a;
+  --radius: 8px;
 
   /* Tailwind v4 运行时变量（shadow / ring 工具类依赖） */
   --tw-shadow: 0 0 #0000;
@@ -73,6 +106,150 @@ page {
   --tw-ring-offset-width: 0px;
   --tw-ring-offset-color: #fff;
   --tw-ring-offset-shadow: 0 0 #0000;
+}
+
+/* 手动浅色：系统深色时靠更近祖先的变量继承压过下方媒体查询 */
+.theme-light {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #3f3f46;
+  --primary: #0ea5e9;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+  --destructive: #dc2626;
+  --destructive-foreground: #fef2f2;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #0ea5e9;
+  --wechat: #07c160;
+  --success: #16a34a;
+  --success-foreground: #ffffff;
+  --success-soft: rgba(22, 163, 74, 0.08);
+  --success-border: rgba(22, 163, 74, 0.4);
+  --warning: #d97706;
+  --warning-foreground: #ffffff;
+  --warning-soft: rgba(217, 119, 6, 0.08);
+  --warning-border: rgba(217, 119, 6, 0.4);
+  --info: #2563eb;
+  --info-foreground: #ffffff;
+  --info-soft: rgba(37, 99, 235, 0.08);
+  --info-border: rgba(37, 99, 235, 0.4);
+  --destructive-soft: rgba(220, 38, 38, 0.08);
+  --destructive-border: rgba(220, 38, 38, 0.4);
+  --primary-soft: rgba(14, 165, 233, 0.08);
+  --primary-border: rgba(14, 165, 233, 0.4);
+  --overlay: rgba(0, 0, 0, 0.5);
+  --bubble-mine: #0ea5e9;
+  --bubble-mine-foreground: #ffffff;
+  --bubble-other: #ffffff;
+  --bubble-other-foreground: #0f172a;
+  --tw-ring-offset-color: #fff;
+}
+
+/* 手动深色（值须与 @media dark 一致，见文件头注释） */
+.theme-dark {
+  color-scheme: dark;
+  --background: #0f1115;
+  --foreground: #f4f4f5;
+  --card: #1a1d23;
+  --card-foreground: #f4f4f5;
+  --popover: #1f222a;
+  --popover-foreground: #e4e4e7;
+  --primary: #38bdf8;
+  --primary-foreground: #082f49;
+  --secondary: #262a33;
+  --secondary-foreground: #f4f4f5;
+  --muted: #262a33;
+  --muted-foreground: #a1a1aa;
+  --accent: #262a33;
+  --accent-foreground: #f4f4f5;
+  --destructive: #f87171;
+  --destructive-foreground: #450a0a;
+  --border: #2e333d;
+  --input: #2e333d;
+  --ring: #38bdf8;
+  --wechat: #2ee06f;
+  --success: #4ade80;
+  --success-foreground: #052e16;
+  --success-soft: rgba(74, 222, 128, 0.14);
+  --success-border: rgba(74, 222, 128, 0.45);
+  --warning: #fbbf24;
+  --warning-foreground: #451a03;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --warning-border: rgba(251, 191, 36, 0.45);
+  --info: #60a5fa;
+  --info-foreground: #172554;
+  --info-soft: rgba(96, 165, 250, 0.14);
+  --info-border: rgba(96, 165, 250, 0.45);
+  --destructive-soft: rgba(248, 113, 113, 0.14);
+  --destructive-border: rgba(248, 113, 113, 0.45);
+  --primary-soft: rgba(56, 189, 248, 0.14);
+  --primary-border: rgba(56, 189, 248, 0.45);
+  --overlay: rgba(0, 0, 0, 0.65);
+  --bubble-mine: #38bdf8;
+  --bubble-mine-foreground: #082f49;
+  --bubble-other: #1a1d23;
+  --bubble-other-foreground: #f4f4f5;
+  --tw-ring-offset-color: #0f1115;
+}
+
+/* 跟随系统深色：默认零 JS（值须与 .theme-dark 一致，见文件头注释） */
+@media (prefers-color-scheme: dark) {
+  :root,
+  page {
+    color-scheme: dark;
+    --background: #0f1115;
+    --foreground: #f4f4f5;
+    --card: #1a1d23;
+    --card-foreground: #f4f4f5;
+    --popover: #1f222a;
+    --popover-foreground: #e4e4e7;
+    --primary: #38bdf8;
+    --primary-foreground: #082f49;
+    --secondary: #262a33;
+    --secondary-foreground: #f4f4f5;
+    --muted: #262a33;
+    --muted-foreground: #a1a1aa;
+    --accent: #262a33;
+    --accent-foreground: #f4f4f5;
+    --destructive: #f87171;
+    --destructive-foreground: #450a0a;
+    --border: #2e333d;
+    --input: #2e333d;
+    --ring: #38bdf8;
+    --wechat: #2ee06f;
+    --success: #4ade80;
+    --success-foreground: #052e16;
+    --success-soft: rgba(74, 222, 128, 0.14);
+    --success-border: rgba(74, 222, 128, 0.45);
+    --warning: #fbbf24;
+    --warning-foreground: #451a03;
+    --warning-soft: rgba(251, 191, 36, 0.14);
+    --warning-border: rgba(251, 191, 36, 0.45);
+    --info: #60a5fa;
+    --info-foreground: #172554;
+    --info-soft: rgba(96, 165, 250, 0.14);
+    --info-border: rgba(96, 165, 250, 0.45);
+    --destructive-soft: rgba(248, 113, 113, 0.14);
+    --destructive-border: rgba(248, 113, 113, 0.45);
+    --primary-soft: rgba(56, 189, 248, 0.14);
+    --primary-border: rgba(56, 189, 248, 0.45);
+    --overlay: rgba(0, 0, 0, 0.65);
+    --bubble-mine: #38bdf8;
+    --bubble-mine-foreground: #082f49;
+    --bubble-other: #1a1d23;
+    --bubble-other-foreground: #f4f4f5;
+    --tw-ring-offset-color: #0f1115;
+  }
 }
 
 @theme inline {
@@ -96,6 +273,27 @@ page {
   --color-input: var(--input, #e2e8f0);
   --color-ring: var(--ring, #0ea5e9);
   --color-wechat: var(--wechat, #07c160);
+  --color-success: var(--success, #16a34a);
+  --color-success-foreground: var(--success-foreground, #ffffff);
+  --color-success-soft: var(--success-soft, rgba(22, 163, 74, 0.08));
+  --color-success-border: var(--success-border, rgba(22, 163, 74, 0.4));
+  --color-warning: var(--warning, #d97706);
+  --color-warning-foreground: var(--warning-foreground, #ffffff);
+  --color-warning-soft: var(--warning-soft, rgba(217, 119, 6, 0.08));
+  --color-warning-border: var(--warning-border, rgba(217, 119, 6, 0.4));
+  --color-info: var(--info, #2563eb);
+  --color-info-foreground: var(--info-foreground, #ffffff);
+  --color-info-soft: var(--info-soft, rgba(37, 99, 235, 0.08));
+  --color-info-border: var(--info-border, rgba(37, 99, 235, 0.4));
+  --color-destructive-soft: var(--destructive-soft, rgba(220, 38, 38, 0.08));
+  --color-destructive-border: var(--destructive-border, rgba(220, 38, 38, 0.4));
+  --color-primary-soft: var(--primary-soft, rgba(14, 165, 233, 0.08));
+  --color-primary-border: var(--primary-border, rgba(14, 165, 233, 0.4));
+  --color-overlay: var(--overlay, rgba(0, 0, 0, 0.5));
+  --color-bubble-mine: var(--bubble-mine, #0ea5e9);
+  --color-bubble-mine-foreground: var(--bubble-mine-foreground, #ffffff);
+  --color-bubble-other: var(--bubble-other, #ffffff);
+  --color-bubble-other-foreground: var(--bubble-other-foreground, #0f172a);
   --radius-sm: calc(var(--radius, 8px) - 4px);
   --radius-md: calc(var(--radius, 8px) - 2px);
   --radius-lg: var(--radius, 8px);

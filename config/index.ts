@@ -101,7 +101,14 @@ export default defineConfig<'vite'>(async (merge, _env) => {
       APP_NODE_ENV: JSON.stringify(process.env.NODE_ENV),
     },
     copy: {
-      patterns: [],
+      // theme.json 必须落到输出根（app.json 的 themeLocation 指向它）；
+      // to 相对 outputRoot，weapp=dist / h5=dist-web 均自动跟随。
+      patterns: [
+        { from: 'src/theme.json', to: 'theme.json' },
+        // tabBar 图标在 app.config 里已改 @变量引用，Taro 不再能从 iconPath
+        // 解析出文件来拷贝，整目录显式拷贝（含 *-dark.png 深色版）。
+        { from: 'src/assets/tabbar/', to: 'assets/tabbar/' },
+      ],
       options: {},
     },
     jsMinimizer: 'esbuild',

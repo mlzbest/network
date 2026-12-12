@@ -1,6 +1,7 @@
 import { View, Text } from '@tarojs/components';
 import Taro, { useDidShow, usePageScroll } from '@tarojs/taro';
 import { useState, useEffect, useCallback } from 'react';
+import { useResolvedTheme } from '@/store/theme-store';
 import { IS_H5_ENV } from './env';
 
 interface NavConfig {
@@ -28,7 +29,7 @@ interface NavState {
 
 const DEFAULT_NAV_STATE: NavState = {
   title: '',
-  bgColor: '#ffffff',
+  bgColor: 'var(--card, #ffffff)',
   textStyle: 'black',
   navStyle: 'default',
   transparent: 'none',
@@ -75,6 +76,7 @@ const computeLeftIcon = (
 };
 
 export const H5NavBar = () => {
+  const resolvedTheme = useResolvedTheme();
   const [navState, setNavState] = useState<NavState>(DEFAULT_NAV_STATE);
   const [scrollOpacity, setScrollOpacity] = useState(0);
 
@@ -94,27 +96,32 @@ export const H5NavBar = () => {
     const cleanRoute = cleanPath(route);
     const cleanHomePage = cleanPath(homePage);
 
+    const rawBg =
+      pageConfig.navigationBarBackgroundColor ||
+      globalConfig.navigationBarBackgroundColor ||
+      '';
+    const rawTextStyle =
+      pageConfig.navigationBarTextStyle || globalConfig.navigationBarTextStyle || '';
     setNavState({
       title:
         document.title ||
         pageConfig.navigationBarTitleText ||
         globalConfig.navigationBarTitleText ||
         '',
-      bgColor:
-        pageConfig.navigationBarBackgroundColor ||
-        globalConfig.navigationBarBackgroundColor ||
-        '#ffffff',
+      bgColor: rawBg && !rawBg.startsWith('@') ? rawBg : 'var(--card, #ffffff)',
       textStyle:
-        pageConfig.navigationBarTextStyle ||
-        globalConfig.navigationBarTextStyle ||
-        'black',
+        rawTextStyle === 'white' || rawTextStyle === 'black'
+          ? rawTextStyle
+          : resolvedTheme === 'dark'
+            ? 'white'
+            : 'black',
       navStyle:
         pageConfig.navigationStyle || globalConfig.navigationStyle || 'default',
       transparent:
         pageConfig.transparentTitle || globalConfig.transparentTitle || 'none',
       leftIcon: computeLeftIcon(cleanRoute, tabBarPages, pages.length, cleanHomePage),
     });
-  }, []);
+  }, [resolvedTheme]);
 
   useDidShow(() => {
     updateNavState();
@@ -166,9 +173,18 @@ export const H5NavBar = () => {
     return <></>;
   }
 
-  const iconColor = navState.textStyle === 'white' ? '#fff' : '#333';
-  const textColorClass =
-    navState.textStyle === 'white' ? 'text-white' : 'text-gray-800';
+  // token 底色时文字/图标走 --foreground 自动跟随主题；自定义底色才按 textStyle 明暗选
+  const isTokenBg = navState.bgColor.startsWith('var(');
+  const iconColor = isTokenBg
+    ? 'var(--foreground, #0f172a)'
+    : navState.textStyle === 'white'
+      ? 'var(--primary-foreground, #ffffff)'
+      : 'var(--foreground, #0f172a)';
+  const textColorClass = isTokenBg
+    ? 'text-foreground'
+    : navState.textStyle === 'white'
+      ? 'text-primary-foreground'
+      : 'text-foreground';
 
   const getBgStyle = () => {
     if (navState.transparent === 'always') {
