@@ -76,24 +76,20 @@ import LoginDetailSheet from '@/components/login-detail-sheet';
 import StepsCompareCard from '@/components/steps-compare-card';
 import { logDbg } from '@/lib/logger';
 import ErrorBoundary from '@/components/error-boundary';
-import { resolveMediaUrl, useSignedMediaUrl } from '@/lib/signed-media';
-
-// 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
-const PAGE_ROUTE = 'pages/chat/index';
-
-// ===== 功能⑥「正在输入…」信号参数 =====
-/** 本端广播节流窗口：首次立即发，之后每 2 秒最多一条，避免逐字符打 Realtime */
-const TYPING_THROTTLE_MS = 2_000;
-/** 对方静默超过该时长即撤掉指示（比节流窗口略长，容忍一次丢包不至于立刻消失） */
-const TYPING_IDLE_MS = 4_000;
-
-// ===== 发送图片多选上限 =====
-/**
- * 微信 chooseMedia 的 count 上限就是 9；H5 端没有原生选择器上限，靠这里截断保持一致。
- * 单张图从选到发要跑一轮「压缩(小程序需拉起离屏 canvas 宿主页) → 上传 → 写消息」，
- * 上限过高会让整批耗时不可控、页面栈导航也更易被拒，故取平台最大值 9。
- */
-const MAX_CHAT_IMAGES = 9;
+import { resolveMediaUrl } from '@/lib/signed-media';
+import {
+  PAGE_ROUTE,
+  TYPING_THROTTLE_MS,
+  TYPING_IDLE_MS,
+  MAX_CHAT_IMAGES,
+  INPUT_ROW_HEIGHT,
+  EMOJI_PANEL_H,
+  EMOJI_ACTION_BAR_H,
+  CHAT_EMOJIS,
+} from './constants';
+import { formatTime, dateKey, formatDateHeader, quoteSummary } from './format';
+import SignedChatImage from './components/signed-chat-image';
+import SelectModeToolbar from './components/select-mode-toolbar';
 
 // ===== where 指令（暗号）=====
 // 常量与判定函数统一收口在 @/lib/where-command（chat 页 / api 层 / 会话列表三处共用同一口径）。
@@ -109,44 +105,6 @@ const handledWhereIds = new Set<string>();
 
 /** 同一条 where_ack 只处理一次（Realtime 与轮询两条通道会重复送达） */
 const handledWhereAckIds = new Set<string>();
-
-/**
- * 聊天图片气泡：经签名解析层取可加载地址（开关关时原样直通，零行为变化；
- * 开关开时先画同尺寸占位，换到短时签名 URL 再挂 Image，避免无签名请求
- * 403 后被 imgErrorIds 误标「加载失败」）。
- */
-function SignedChatImage({
-  url,
-  onError,
-  onClick,
-}: {
-  url: string;
-  onError: () => void;
-  onClick: () => void;
-}) {
-  const src = useSignedMediaUrl(url);
-  if (!src) {
-    return (
-      <View
-        className="rounded-lg bg-muted flex items-center justify-center"
-        style={{ width: '160px', height: '120px' }}
-      >
-        <Text className="text-xs text-muted-foreground">加载中…</Text>
-      </View>
-    );
-  }
-  return (
-    <Image
-      src={src}
-      mode="widthFix"
-      lazy-load
-      className="rounded-lg max-w-full"
-      style={{ maxWidth: '200px' }}
-      onError={onError}
-      onClick={onClick}
-    />
-  );
-}
 
 export default function ChatPage() {
   const router = useRouter();
@@ -256,16 +214,6 @@ export default function ChatPage() {
   // 当前批次的占位 tempId（供「已上传但决定不发送」的项清场，避免留下无载荷的红色重发壳）
   const activeImageTempIdsRef = useRef<string[]>([]);
   const [uploadSummary, setUploadSummary] = useState(''); // 输入区上方的进度文案（如「上传中 3/9」）
-  // 进度条浮在输入行正上方：输入行实测高度约 56px（py-2 + w-9 圆环），用常量而非任意值类名
-  const INPUT_ROW_HEIGHT = 56;
-  /**
-   * 表情面板尺寸（微信原生口径：面板从底部向上展开、**盖住键盘区域**）。
-   * ⚠️ 这两个常量必须与 `inputAreaH` 的算式同源，改一处必须改另一处。
-   * ⚠️ 面板高度取 240px（约 4 行表情）：微信原生面板约 250px，再高会把消息区压得太窄。
-   */
-  const EMOJI_PANEL_H = 240;
-  /** 面板底部操作栏高度（删除 + 发送），微信原生同样固定在最底部、不随表情列表滚动 */
-  const EMOJI_ACTION_BAR_H = 48;
   const [selectMode, setSelectMode] = useState(false); // 长按进入的多选删除模式
   const [selectedIds, setSelectedIds] = useState<string[]>([]); // 已勾选的消息id
   const longPressTimerRef = useRef<any>(null); // 长按计时器
@@ -423,39 +371,6 @@ export default function ChatPage() {
   const peerProfile = peerId ? profileById[peerId] ?? null : null;
   const displayPeerName =
     peerProfile?.nickname || peerProfile?.username || peerName;
-
-  // 丰富表情列表(120个常用表情)
-  // ⚠️ 必须 useMemo：本页每次 tick（在线状态 30s / 统计 30s / 撤回倒计时 60s）都会重渲染，
-  //    若每次重建这个 120 项数组，表情面板的 map 会拿到全新引用、整块重绘。
-  const emojis = useMemo(() => [
-    // 笑脸系列
-    '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃',
-    '😉', '😊', '😇', '🥰', '😍', '🤩', '😘', '😗', '😚', '😙',
-    '😋', '😛', '😜', '🤪', '😝', '🤑', '🤗', '🤭', '🤫', '🤔',
-    '🤐', '🤨', '😐', '😑', '😶', '😏', '😒', '🙄', '😬', '🤥',
-    '😌', '😔', '😪', '🤤', '😴', '😷', '🤒', '🤕', '🤢', '🤮',
-    '🤧', '🥵', '🥶', '🥴', '😵', '🤯', '🤠', '🥳', '😎', '🤓',
-    // 手势系列
-    '👋', '🤚', '🖐️', '✋', '🖖', '👌', '🤌', '🤏', '✌️', '🤞',
-    '🤟', '🤘', '🤙', '👈', '👉', '👆', '🖕', '👇', '☝️', '👍',
-    '👎', '✊', '👊', '🤛', '🤜', '👏', '🙌', '👐', '🤲', '🤝',
-    '🙏', '✍️', '💅', '🤳', '💪', '🦾', '🦿', '🦵', '🦶', '👂',
-    // 爱心系列
-    '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💔',
-    '❣️', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '💟', '♥️',
-    // 动物系列
-    '🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼', '🐨', '🐯',
-    '🦁', '🐮', '🐷', '🐸', '🐵', '🐔', '🐧', '🐦', '🐤', '🦆',
-    // 食物系列
-    '🍎', '🍐', '🍊', '🍋', '🍌', '🍉', '🍇', '🍓', '🫐', '🍈',
-    '🍒', '🍑', '🥭', '🍍', '🥥', '🥝', '🍅', '🍆', '🥑', '🥦',
-    // 庆祝系列
-    '🎉', '🎊', '🎈', '🎁', '🎀', '🎗️', '🎟️', '🎫', '🎖️', '🏆',
-    '🏅', '🥇', '🥈', '🥉', '⚽', '🏀', '🏈', '⚾', '🥎', '🎾',
-    // 其他常用
-    '🔥', '💯', '✨', '⭐', '🌟', '💫', '💥', '💢', '💦', '💨',
-    '🕳️', '💣', '💬', '👁️‍🗨️', '🗨️', '🗯️', '💭', '💤', '👋🏻', '👋🏼',
-  ], []);
 
   // 当 loaded 和 user 都就绪后,自动加载消息
   useEffect(() => {
@@ -2851,59 +2766,6 @@ export default function ChatPage() {
     }
   };
 
-  const formatTime = useCallback((iso: string) => {
-    const d = new Date(iso);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    const h = String(d.getHours()).padStart(2, '0');
-    const m = String(d.getMinutes()).padStart(2, '0');
-    return `${year}-${month}-${day} ${h}:${m}`;
-  }, []);
-
-  /** 消息列表日期分隔头：跨天时插入居中灰字（今天/昨天/周X/MM-DD，跨年带年份），
-   * 与会话列表 formatTime 分级口径一致。同一天多条消息只出现一个头。 */
-  // ⚠️ 这两个是纯函数（不依赖任何 state），用 useCallback 固定引用：
-  //    消息列表每行都会调它们，引用稳定后行内闭包不会因父组件 tick 而全部重建。
-  const dateKey = useCallback((iso: string) => {
-    const d = new Date(iso);
-    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-  }, []);
-  const formatDateHeader = useCallback((iso: string): string => {
-    const d = new Date(iso);
-    const now = new Date();
-    const dayDiff = Math.floor(
-      (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() -
-        new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) /
-        86400000,
-    );
-    if (dayDiff <= 0) return '今天';
-    if (dayDiff === 1) return '昨天';
-    if (dayDiff < 7) {
-      const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-      return weekNames[d.getDay()];
-    }
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return d.getFullYear() < now.getFullYear() ? `${d.getFullYear()}-${mm}-${dd}` : `${mm}-${dd}`;
-  }, []);
-
-  // 消息的引用摘要文本（非文字消息用类型占位符表示）
-  const quoteSummary = useCallback((msg: Message) => {
-    // 暗号回执是纯信号，不该被引用；真被引用时给个中性占位而不是露出协议串
-    if (isWhereAck(msg)) return '[暗号]';
-    if (msg.content_type === 'text') return msg.content;
-    if (msg.content_type === 'emoji') return `[表情] ${msg.content}`;
-    if (msg.content_type === 'image') return '[图片]';
-    if (msg.content_type === 'voice') return '[语音]';
-    if (msg.content_type === 'file') return `[文件] ${msg.content}`;
-    // 位置：content 是 JSON 串，引用条里必须显示地点名而不是原始 JSON
-    if (msg.content_type === 'location') {
-      const loc = decodeLocation(msg.content);
-      return loc ? `${LOCATION_LABEL} ${locationTitle(loc)}` : LOCATION_LABEL;
-    }
-    return msg.content;
-  }, []);
   // 供 onSendText 通过 ref 调用（避免 TDZ）
   quoteSummaryRef.current = quoteSummary;
 
@@ -3612,31 +3474,14 @@ export default function ChatPage() {
         )}
       </View>
 
-      {/* 多选删除模式工具栏(加大按钮与间距,避免误触) */}
       {selectMode && (
-        <View className="flex items-center gap-2 px-4 py-3 bg-secondary border-b border-border">
-          <Text className="text-sm text-foreground flex-1">已选 {selectedIds.length} 条</Text>
-          <View
-            onClick={handleToggleSelectAll}
-            className="px-5 py-3 rounded-lg bg-card border border-border active:bg-muted"
-          >
-            <Text className="text-base text-primary">
-              {selectedIds.length === messages.length && messages.length > 0 ? '取消全选' : '全选'}
-            </Text>
-          </View>
-          <View
-            onClick={handleDeleteSelected}
-            className={`px-6 py-3 rounded-lg ${selectedIds.length > 0 ? 'bg-destructive' : 'bg-muted'}`}
-          >
-            <Text className={`text-base font-medium ${selectedIds.length > 0 ? 'text-white' : 'text-muted-foreground'}`}>删除</Text>
-          </View>
-          <View
-            onClick={exitSelectMode}
-            className="px-5 py-3 rounded-lg bg-card border border-border active:bg-muted"
-          >
-            <Text className="text-base text-muted-foreground">取消</Text>
-          </View>
-        </View>
+        <SelectModeToolbar
+          selectedCount={selectedIds.length}
+          totalCount={messages.length}
+          onToggleSelectAll={handleToggleSelectAll}
+          onDeleteSelected={handleDeleteSelected}
+          onExit={exitSelectMode}
+        />
       )}
 
       {/* 运动步数对比：已改为顶栏「脚印」图标打开的独立弹层（见文件末尾 stepsCardOpen），
@@ -3860,7 +3705,7 @@ export default function ChatPage() {
                 </View>
               )}
               <View className="grid grid-cols-6 gap-2">
-                {emojis.map((emoji, index) => (
+                {CHAT_EMOJIS.map((emoji, index) => (
                   <View
                     key={index}
                     onClick={() => onPickEmoji(emoji)}
