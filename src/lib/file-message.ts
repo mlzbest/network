@@ -8,9 +8,8 @@
 
 import Taro from '@tarojs/taro';
 import { isH5 } from '@/lib/platform';
-import { uploadToSupabase, getMimeType } from '@/lib/upload';
+import { uploadToSupabase, publicMediaUrl, getMimeType } from '@/lib/upload';
 import type { FileInput } from '@/lib/upload';
-import { supabaseUrl } from '@/supabase/client';
 import { setMediaPickerGrace, endMediaPickerGrace } from '@/lib/shield-state';
 import { logDbg } from './logger';
 
@@ -62,7 +61,7 @@ export async function uploadChatFile(
   const path = `fs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext ? `.${ext}` : ''}`;
   const result = await uploadToSupabase(file, { bucket: 'chat-media', overridePath: path });
   if (!result.success || !result.data?.path) throw new Error(result.error || '文件上传失败');
-  const url = `${supabaseUrl}/storage/v1/object/public/chat-media/${result.data.path}`;
+  const url = publicMediaUrl('chat-media', result.data.path);
   logDbg('[file] ✅ 文件已上传:', url.slice(0, 80));
   return { url, size: file.size };
 }

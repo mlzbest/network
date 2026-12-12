@@ -29,9 +29,8 @@ import {
   locationTitle,
   openLocationOnMap,
 } from '@/lib/location-message';
-import { compressImageFilesBatch, selectMediaFiles, selectMessageFile, uploadToSupabase } from '@/lib/upload';
+import { compressImageFilesBatch, publicMediaUrl, selectMediaFiles, selectMessageFile, uploadToSupabase } from '@/lib/upload';
 import { formatFileSize, uploadChatFile } from '@/lib/file-message';
-import { supabaseUrl } from '@/supabase/client';
 import {
   formatPresenceLabel,
   formatPresenceSince,
@@ -954,7 +953,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
           });
           return;
         }
-        mediaUrl = `${supabaseUrl}/storage/v1/object/public/chat-media/${up.data.path}`;
+        mediaUrl = publicMediaUrl('chat-media', up.data.path);
         logDbg('[batch] ✉️ 图片已上传:', mediaUrl.slice(0, 80));
       } else if (mediaKind === 'file') {
         // 选文件 → 上传。链路与聊天页发文件完全一致（selectMessageFile + uploadChatFile），
@@ -1413,7 +1412,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
         });
         return;
       }
-      const mediaUrl = `${supabaseUrl}/storage/v1/object/public/chat-media/${up.data.path}`;
+      const mediaUrl = publicMediaUrl('chat-media', up.data.path);
       logDbg('[batch] 🎙️ 语音已上传:', mediaUrl.slice(0, 80));
 
       // 弹确认卡片：与其它媒体类型走同一套卡片，用户确认后才真正发送

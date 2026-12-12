@@ -1,6 +1,5 @@
 import Taro from "@tarojs/taro"
-import { supabase, supabaseUrl, supabaseAnonKey } from "@/supabase/client"
-import { CLOUD_STORAGE_BUCKET, cloudStorage } from "@/supabase/cloud-adapter"
+import { supabase } from "@/supabase/client"
 import { abortResizeBatch, resizeImageByCanvas, resizeImagesByCanvas } from "./image-resizer"
 import { logDbg } from './logger';
 
@@ -111,14 +110,38 @@ export function getMimeType(ext: string): string {
 }
 
 /**
- * Upload file to Supabase Storage
- * Web: use supabase client
- * MiniProgram: use ArrayBuffer + Taro.request
+ * 媒体公开地址的唯一生成口：按当前后端拼 media_url / 头像 URL。
+ *  - legacy：真 Supabase storage 的 getPublicUrl →
+ *    `${supabaseUrl}/storage/v1/object/public/{bucket}/{path}`（与历史手拼串一致）
+ *  - selfhost：适配器 getPublicUrl → `${apiBase}/api/storage/public/{bucket}/{path}`，
+ *    与后端实际服务的 /api/storage/public/* 对齐（旧手拼串在 selfhost 下必 404）
+ * 历史消息里已存的绝对 URL 不受影响，读取侧原样使用（双读兼容）。
+ */
+export function publicMediaUrl(bucket: string, path: string): string {
+  return supabase.storage.from(bucket).getPublicUrl(path).data?.publicUrl || ''
+}
+
+/**
+ * 上传文件到当前后端的 storage 桶（legacy 真 Supabase / selfhost 适配器同接口）。
+ *
+ * 返回契约（调用方据此拼 media_url，勿改）：`{ success, data: { path } }`，
+ * path 必须是**相对路径、不带桶前缀**。各实现返回形态不一，在此归一化：
+ *  - supabase-wechat-js（小程序）：data.path = cleanPath（相对）
+ *  - supabase-js（H5）：data = { id, path: 相对, fullPath: 桶/相对 }
+ *  - selfhost 适配器：data.path 为服务端落点相对路径（可能带 <uid>/ 前缀）
+ * 统一取 data.path、剥掉可能的 `${bucket}/` 前缀，缺失时兜底 storageName。
+ *
+ * ⚠️ 小程序端 supabase-wechat-js 走 multipart，按扩展名查 mime、忽略
+ * contentType 选项，且其 mime 表无 .m4a —— 语音可能以 octet-stream 落桶，
+ * 播放/ASR 是否受影响需真机验证（H5/selfhost 则按 contentType 落桶）。
  */
 export async function uploadToSupabase(
   file: FileInput,
   options: FileInputOptions
-): Promise<{ success: boolean; data?: any; error?: string }> {
+): Promise<
+  | { success: true; data: { path: string }; error?: undefined }
+  | { success: false; data?: undefined; error: string }
+> {
   try {
     const { bucket, overridePath } = options
 
@@ -128,15 +151,14 @@ export async function uploadToSupabase(
     const cleanName = String(file?.name || '').split(/[?#]/)[0]
     const ext = cleanName.split('.').pop() || 'file'
     const storageName = overridePath || generateFileName(ext)
+    const contentType = file.type || getMimeType(ext)
 
-    // MiniProgram: read file as ArrayBuffer + Taro.request
+    let arrayBuffer: ArrayBuffer
     if (Taro.getEnv() === Taro.ENV_TYPE.WEAPP) {
       const tempFilePath = (file as MiniProgramFileInput).tempFilePath
-      logDbg(`[upload] 📤 小程序上传开始 bucket=${bucket} name=${storageName} mime=${file.type || 'application/octet-stream'} src=${String(tempFilePath).slice(0, 90)}`);
-
-      // Read file as ArrayBuffer directly
+      logDbg(`[upload] 📤 小程序上传开始 bucket=${bucket} name=${storageName} mime=${contentType} src=${String(tempFilePath).slice(0, 90)}`);
       const fs = Taro.getFileSystemManager()
-      const arrayBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      arrayBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
         fs.readFile({
           filePath: tempFilePath,
           success: (res) => resolve(res.data as ArrayBuffer),
@@ -144,44 +166,27 @@ export async function uploadToSupabase(
         })
       })
       logDbg(`[upload] 📤 已读取字节 ${arrayBuffer?.byteLength ?? 0} bytes`);
-
-      // 小程序端：直接走 WorkBuddy 云端 storage.upload（SDK 内部携带身份与 endpoint）
-      // 不再手拼 /storage/v1/object/... URL，也不再手动挂 Authorization。
-      const { data: uploadData, error: uploadError } = await cloudStorage.upload(
-        storageName,
-        arrayBuffer,
-        {
-          contentType: file.type || 'application/octet-stream',
-          upsert: false,
-        } as any,
-      );
-      if (uploadError) {
-        console.error('[upload] ❌ 云端 storage.upload 失败:', uploadError);
-        return { success: false, error: uploadError?.message || '云端上传失败' };
-      }
-      logDbg(`[upload] ✅ 云端上传成功 path=${storageName}`);
-      return { success: true, data: uploadData }
+    } else {
+      arrayBuffer = await (file as File).arrayBuffer()
     }
 
-    // Web: read file as ArrayBuffer and upload via WorkBuddy cloud storage
-    const arrayBuffer = await (file as File).arrayBuffer()
-
-    const { data, error } = await cloudStorage.upload(storageName, arrayBuffer, {
-      contentType: file.type || 'application/octet-stream',
-      upsert: false,
-    } as any)
-
+    const { data, error } = await supabase.storage
+      .from(bucket)
+      .upload(storageName, arrayBuffer, { contentType, upsert: false })
     if (error) {
-      console.error('Supabase upload error:', error)
-      throw error
+      console.error('[upload] ❌ storage.upload 失败:', error);
+      const msg = (error as any)?.message || (error as any)?.errMsg || '上传失败'
+      return { success: false, error: String(msg) }
     }
-
-    return { success: true, data }
+    const rawPath = String((data as any)?.path || storageName).replace(/^\/+/, '')
+    const path = rawPath.startsWith(`${bucket}/`) ? rawPath.slice(bucket.length + 1) : rawPath
+    logDbg(`[upload] ✅ 上传成功 bucket=${bucket} path=${path}`);
+    return { success: true, data: { path } }
   } catch (error: any) {
     console.error('Upload error:', error)
     return {
       success: false,
-      error: error.message || 'Upload failed',
+      error: error.message || error.errMsg || 'Upload failed',
     }
   }
 }
@@ -405,7 +410,7 @@ export async function compressAndUploadAvatar(
   const path = `av400-${generateFileName('jpg')}`
   const up = await uploadToSupabase(compressed, { bucket, overridePath: path })
   if (!up.success || !up.data?.path) throw new Error(up.error || '头像上传失败')
-  const publicUrl = supabase.storage.from(bucket).getPublicUrl(up.data.path).data?.publicUrl || ''
+  const publicUrl = publicMediaUrl(bucket, up.data.path)
   logDbg(`[upload] ✅ 头像已压缩上传 ${after} bytes:`, publicUrl.slice(0, 70))
   return { publicUrl, path: up.data.path, size: after }
 }

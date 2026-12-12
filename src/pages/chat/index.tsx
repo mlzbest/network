@@ -7,7 +7,7 @@ import { useChatsStore } from '@/store/chats-store';
 import { supabase, supabaseUrl } from '@/supabase/client';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { useKeyboardOffset } from '@/lib/hooks/use-keyboard-offset';
-import { uploadToSupabase, selectMediaFiles, selectMessageFile, compressImageFile, compressImageFilesBatch, isPrivacyNotDeclaredError } from '@/lib/upload';
+import { uploadToSupabase, publicMediaUrl, selectMediaFiles, selectMessageFile, compressImageFile, compressImageFilesBatch, isPrivacyNotDeclaredError } from '@/lib/upload';
 import { abortResizeBatch } from '@/lib/image-resizer';
 import { uploadChatFile, openFileMessage, fileIconClass } from '@/lib/file-message';
 import {
@@ -1354,7 +1354,7 @@ export default function ChatPage() {
       logDbg(`[chat] ✅ 语音已存入 chat-media: ${String(result.data?.path)}`);
 
       // 获取公开 URL
-      const publicUrl = `${supabaseUrl}/storage/v1/object/public/chat-media/${result.data.path}`;
+      const publicUrl = publicMediaUrl('chat-media', result.data.path);
       voiceMediaUrl = publicUrl;
 
       // 发送消息
@@ -2324,7 +2324,7 @@ export default function ChatPage() {
             const result = await uploadToSupabase(file, { bucket: 'chat-media' });
             if (!result.success) throw new Error(result.error || '上传失败');
             if (isCancelled()) return; // 回包时用户已取消：url 不回填，这条不发送
-            urlsByIndex[index] = `${supabaseUrl}/storage/v1/object/public/chat-media/${result.data.path}`;
+            urlsByIndex[index] = publicMediaUrl('chat-media', result.data.path);
             if (tempId) setImageProgress(tempId, { percent: 95, stage: 'uploading' });
           } catch (e: any) {
             console.error(`[chat] ❌ 第 ${index + 1} 张图片上传失败:`, e);

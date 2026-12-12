@@ -3,8 +3,9 @@ import { supabase } from '@/supabase/client';
 /**
  * 会话列表缩略图专用：把消息的 media_url（原图公开直链）换成服务端缩放后的小图地址。
  *
- * 为什么需要：chat-media 桶是 public，messages.media_url 存的是
- * `${supabaseUrl}/storage/v1/object/public/{bucket}/{path}` 原图直链。列表里 32×32 的
+ * 为什么需要：chat-media 桶是 public，messages.media_url 存的是原图公开直链
+ * （legacy: `${supabaseUrl}/storage/v1/object/public/{bucket}/{path}`；
+ *  selfhost: `${apiBase}/api/storage/public/{bucket}/{path}`）。列表里 32×32 的
  * 小格子直接拉原图，滚动时流量与解码开销都被浪费（上一轮交付时明确留下的待完善项）。
  *
  * 做法：从 URL 反解出 bucket + path，再交给 storage 客户端 getPublicUrl({ transform })
@@ -18,8 +19,8 @@ import { supabase } from '@/supabase/client';
 /** 缩略图边长（展示 32px × 2 倍屏） */
 const THUMB_SIZE = 64;
 
-/** Supabase Storage 公开读路径的固定前缀段 */
-const PUBLIC_MARKER = '/storage/v1/object/public/';
+/** 公开读路径的固定前缀段：legacy Supabase 与 selfhost 后端各一种，都要能反解 */
+const PUBLIC_MARKERS = ['/storage/v1/object/public/', '/api/storage/public/'];
 
 /** 已生成过的 url → thumb 映射，避免每次渲染重复解析（同一批会话反复重渲染时省正则开销） */
 const cache = new Map<string, string>();
@@ -29,9 +30,9 @@ const cache = new Map<string, string>();
  * 兼容三种来源：标准 public 直链、签名链接（去掉 query 后同构）、以及历史脏数据里的裸 path。
  */
 function parseMediaUrl(raw: string): { bucket: string; path: string } | null {
-  const idx = raw.indexOf(PUBLIC_MARKER);
-  if (idx >= 0) {
-    const rest = raw.slice(idx + PUBLIC_MARKER.length);
+  const marker = PUBLIC_MARKERS.find((m) => raw.includes(m));
+  if (marker) {
+    const rest = raw.slice(raw.indexOf(marker) + marker.length);
     const clean = rest.split('?')[0].split('#')[0];
     const slash = clean.indexOf('/');
     if (slash <= 0 || slash === clean.length - 1) return null;
