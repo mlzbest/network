@@ -148,7 +148,7 @@ export function ForgotPasswordSheet({
   return (
     <View
       className="fixed inset-0 z-50 flex items-center justify-center px-8"
-      style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
+      style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
       onClick={onClose}
     >
       <View
@@ -167,7 +167,7 @@ export function ForgotPasswordSheet({
             : `验证码已发送至 ${maskedEmail || '你的邮箱'}，10 分钟内有效。`}
         </Text>
 
-        <View className="bg-secondary rounded-lg px-4 py-3 mt-4">
+        <View className={`bg-secondary rounded-lg px-4 py-3 mt-4 ${step === 'verify' ? 'opacity-60' : ''}`}>
           <Input
             className="w-full bg-transparent text-foreground"
             type="text"

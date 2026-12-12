@@ -22,6 +22,7 @@ import {
   startGuard,
 } from '@/lib/page-guard';
 import ErrorBoundary from '@/components/error-boundary';
+import { useThemeClass } from '@/store/theme-store';
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/login/index';
@@ -88,6 +89,7 @@ function toFriendlyAuthError(e: unknown): string {
 }
 
 export default function LoginPage() {
+  const themeClass = useThemeClass();
   const [username, setUsername] = useState(() => readLastUsername());
   const [password, setPassword] = useState('');
   const [mode, setMode] = useState<Mode>('signin');
@@ -332,7 +334,7 @@ export default function LoginPage() {
   return (
     <ErrorBoundary route="pages/login/index">
     <PrivacyShield>
-      <View className="min-h-screen bg-background flex flex-col">
+      <View className={`min-h-screen bg-background flex flex-col ${themeClass}`}>
         {/* custom 导航栏顶栏（与 chat 详情页同款范式）：bg-card + 下边框、chevron-left 返回键、
             居中标题。整行铺满宽度，paddingRight 按胶囊实际位置避让，标题绝对居中不被胶囊压住。 */}
         <View
@@ -467,9 +469,9 @@ export default function LoginPage() {
       </View>
 
       <View className="w-full flex items-center gap-3 my-8">
-        <View className="flex-1 h-px bg-muted" />
+        <View className="flex-1 h-px bg-border" />
         <Text className="text-xs text-muted-foreground">或</Text>
-        <View className="flex-1 h-px bg-muted" />
+        <View className="flex-1 h-px bg-border" />
       </View>
 
       <View
@@ -487,7 +489,7 @@ export default function LoginPage() {
       {termsVisible && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={() => setTermsVisible(false)}
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>

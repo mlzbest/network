@@ -26,7 +26,7 @@ import type { LoginWindow, Profile, PeerLoginStats } from '@/api/profiles';
 import { fetchPeerLoginStatsBatch } from '@/api/profiles';
 import type { ConversationWithPeer } from '@/api/conversations';
 import { isPeerOnline, formatLastSeen } from '@/lib/online-status';
-import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSince, flushPendingPresence, presenceDotColor, PRESENCE_DOT_COLORS } from '@/lib/presence';
+import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSince, flushPendingPresence, presenceDotColor, presenceDotColors } from '@/lib/presence';
 import { formatLoginDetailTime, toIso } from '@/lib/login-time';
 import { markChatExit, readChatExit, readSecretEntry } from '@/lib/secret-entry';
 import { syncMySteps } from '@/api/steps';
@@ -35,6 +35,7 @@ import { isShieldArmed, getArmedRoute, disarmShield } from '@/lib/shield-state';
 import { logDbg } from '@/lib/logger';
 import { clearChatsTabBadge, sumUnread, syncChatsTabBadge } from '@/lib/tabbar-badge';
 import ErrorBoundary from '@/components/error-boundary';
+import { useThemeClass, useResolvedTheme } from '@/store/theme-store';
 
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
@@ -141,6 +142,8 @@ function getDisplayName(nickname: string | null, username: string | null): strin
 // 登录明细时间格式化统一抽到 @/lib/login-time（两页 + 弹层共用）。
 
 const ChatsPage = () => {
+  const themeClass = useThemeClass();
+  const resolvedTheme = useResolvedTheme();
   logDbg('[chats] 🚀 ChatsPage 组件初始化');
   const { conversations, loading, loaded, loadError, restoreFromCache, fetchConversations, fetchProfiles, startChat, deleteConversation, profiles: contactProfiles } = useChatsStore();
   const { user, loaded: authLoaded } = useAuthStore();
@@ -982,7 +985,7 @@ const ChatsPage = () => {
   if (!authLoaded) {
     if (conversations.length === 0) {
       return (
-        <View className="min-h-screen bg-background flex items-center justify-center">
+        <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
           <Text className="text-muted-foreground">加载中...</Text>
         </View>
       );
@@ -990,7 +993,7 @@ const ChatsPage = () => {
     logDbg('[chats] ⚡ auth 未就绪但已有缓存快照，先渲染列表');
   } else if (!loaded && loading && conversations.length === 0) {
     return (
-      <View className="min-h-screen bg-background flex items-center justify-center">
+      <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
         <Text className="text-muted-foreground">加载中...</Text>
       </View>
     );
@@ -1049,7 +1052,7 @@ const ChatsPage = () => {
   return (
     <ErrorBoundary route="pages/chats/index">
     <PrivacyShield>
-    <View className="min-h-screen bg-background">
+    <View className={`min-h-screen bg-background ${themeClass}`}>
       {/* 调试信息:计时器状态改由 [chats]/[page-guard] 日志观测，不再渲染状态条 */}
       <View className="flex flex-row items-center justify-between px-4 py-3 bg-card border-b border-border" style={{ paddingTop: `${statusBarHeight + 12}px`, paddingRight: `${capsuleRightPadding}px` }}>
         <View onClick={handleHiddenClick} className="cursor-pointer">
@@ -1109,7 +1112,7 @@ const ChatsPage = () => {
                     透明度类名会丢，必须走 style），几秒后自动褪去，不遮挡任何可点区域。 */}
                 <View
                   className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border"
-                  style={justOnlineIds.has(peerId) ? { backgroundColor: 'rgba(34, 197, 94, 0.08)' } : undefined}
+                  style={justOnlineIds.has(peerId) ? { backgroundColor: 'var(--success-soft, rgba(34, 197, 94, 0.08))' } : undefined}
                   onClick={() => handleOpenChat(item)}
                 >
                   {/* 外层不裁剪、仅做定位；头像单独放一个 overflow-hidden 圆容器（避免角标被圆形裁剪切掉） */}
@@ -1136,16 +1139,16 @@ const ChatsPage = () => {
                            而「99+」已经足够表达「很多未读」这个信息。
                         ⚠️ 尺寸用 min-w + px 而非固定 w：1 位数时是正圆，2-3 位数时自动
                            横向撑开成胶囊形，不会把数字挤成两行。
-                        ⚠️ 必须 inline backgroundColor：小程序下 bg-red-500 这类类名
-                           在部分基础库会丢色（项目统一约定透明度/色值走 inline style）。
+                        ⚠️ 必须 inline backgroundColor（走 var(--destructive) token）：
+                           小程序下调色板类名在部分基础库会丢色（项目统一约定色值走 inline style）。
                         ⚠️ 数字用 leading-none + 居中：H5 端 flex 容器内 Text 行高撑开
                            会把数字折成两行溢出圆角块。 */}
                     {(item.unread_count ?? 0) > 0 && (
                       <View
                         className="absolute bottom-0 right-0 rounded-full flex items-center justify-center px-1"
-                        style={{ backgroundColor: '#ef4444', minWidth: '18px', height: '18px' }}
+                        style={{ backgroundColor: 'var(--destructive, #ef4444)', minWidth: '18px', height: '18px' }}
                       >
-                        <Text className="text-white leading-none" style={{ fontSize: '10px' }}>
+                        <Text className="text-destructive-foreground leading-none" style={{ fontSize: '10px' }}>
                           {(item.unread_count ?? 0) > 99 ? '99+' : item.unread_count}
                         </Text>
                       </View>
@@ -1168,13 +1171,13 @@ const ChatsPage = () => {
                       //    与「老账号无数据」在视觉上无法区分，看起来像渲染缺失。
                       // 老账号无在场记录（ps=null）仍回退旧心跳判定，只可能亮绿点，不给老数据编造灰点。
                       const dotColor = ps
-                        ? presenceDotColor(ps)
+                        ? presenceDotColor(ps, resolvedTheme)
                         : isPeerOnline(
                             storePeer?.last_login_at ?? peer?.last_login_at,
                             storePeer?.last_logout_at ?? peer?.last_logout_at,
                             storePeer?.last_active_at ?? peer?.last_active_at,
                           )
-                          ? PRESENCE_DOT_COLORS.online
+                          ? presenceDotColors(resolvedTheme).online
                           : null;
                       return dotColor ? (
                         <View
@@ -1330,7 +1333,7 @@ const ChatsPage = () => {
             flexDirection: 'column',
             justifyContent: 'center',
             padding: '0 24px',
-            backgroundColor: 'rgba(0,0,0,0.5)',
+            backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))',
           }}
           onClick={closePicker}
         >

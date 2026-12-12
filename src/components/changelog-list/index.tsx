@@ -109,7 +109,7 @@ export default function ChangelogList({
             <View className="flex flex-row items-center">
               <Text className="text-xs font-medium text-foreground leading-none">{formatVersionLabel(entry.version)}</Text>
               {current === normalizeVersion(entry.version) && (
-                <View className="ml-2 px-2 py-1 rounded" style={{ backgroundColor: 'rgba(14, 165, 233, 0.10)' }}>
+                <View className="ml-2 px-2 py-1 rounded" style={{ backgroundColor: 'var(--primary-soft, rgba(14, 165, 233, 0.10))' }}>
                   <Text className="text-primary text-xs leading-none">当前版本</Text>
                 </View>
               )}

@@ -40,6 +40,7 @@ import { getWindowInfo } from '@/lib/system-info';
 import type { Message } from '@/api/messages';
 import { canRevoke } from '@/api/messages';
 import ChatMessageRow from '@/components/chat-message-row';
+import { useThemeClass, useResolvedTheme, useThemeStore } from '@/store/theme-store';
 import {
   abandonGuard,
   bumpGuard,
@@ -55,7 +56,7 @@ import {
 import PrivacyShield from '@/components/privacy-shield';
 import { isShieldArmed, getArmedRoute, setMediaPickerGrace, endMediaPickerGrace, setNativePreviewGrace } from '@/lib/shield-state';
 import { isPeerOnline, formatLastSeen, formatOnlineDuration } from '@/lib/online-status';
-import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSince, flushPendingPresence, TYPING_LABEL, presenceDotColor, PRESENCE_DOT_COLORS } from '@/lib/presence';
+import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSince, flushPendingPresence, TYPING_LABEL, presenceDotColor, presenceDotColors } from '@/lib/presence';
 import { WHERE_WAIT_TIMEOUT_MS, isWhereText, whereStatusLabel, type WhereWaitStatus } from '@/lib/where-status';
 import { formatLoginDetailTime, toIso } from '@/lib/login-time';
 import { markChatExit, readChatExit, readSecretEntry } from '@/lib/secret-entry';
@@ -108,6 +109,8 @@ const handledWhereIds = new Set<string>();
 const handledWhereAckIds = new Set<string>();
 
 export default function ChatPage() {
+  const themeClass = useThemeClass();
+  const resolvedTheme = useResolvedTheme();
   const router = useRouter();
   const conversationId = router.params.conversationId || '';
   const peerName = decodeURIComponent(router.params.peerName || '详情');
@@ -1891,7 +1894,8 @@ export default function ChatPage() {
       Taro.vibrateShort({ type: 'light' }).catch(() => {});
       Taro.showActionSheet({
         itemList: items,
-        itemColor: '#3f3f46',
+        // 原生 ActionSheet 不吃 CSS 变量，按 systemTheme 选值（原生层只跟随系统，手动偏好不影响原生弹层底色）（=--popover-foreground 两套值）
+        itemColor: useThemeStore.getState().systemTheme === 'dark' ? '#e4e4e7' : '#3f3f46',
         success: (res) => {
           const label = items[res.tapIndex];
           if (label === '回复') {
@@ -2007,7 +2011,8 @@ export default function ChatPage() {
       title: '确认删除',
       content: `确定删除选中的 ${count} 条消息吗？仅从你的记录中移除。`,
       confirmText: '删除',
-      confirmColor: '#e64340',
+      // 原生 Modal 不吃 CSS 变量：浅色保留原红，深色提亮一档（=--destructive 深色值）
+      confirmColor: useThemeStore.getState().systemTheme === 'dark' ? '#f87171' : '#e64340',
       success: async (res) => {
         if (!res.confirm) {
           logDbg('[chat] 用户取消删除');
@@ -2041,7 +2046,8 @@ export default function ChatPage() {
       title: '撤回消息',
       content: '仅可撤回对方未读的消息，撤回后双方均不可见。',
       confirmText: '撤回',
-      confirmColor: '#e64340',
+      // 原生 Modal 不吃 CSS 变量：浅色保留原红，深色提亮一档（=--destructive 深色值）
+      confirmColor: useThemeStore.getState().systemTheme === 'dark' ? '#f87171' : '#e64340',
       success: async (res) => {
         if (!res.confirm) return;
         try {
@@ -2970,19 +2976,21 @@ export default function ChatPage() {
           if (prog && (prog.stage === 'compressing' || prog.stage === 'uploading')) {
             return (
               <View
-                className="rounded-lg bg-muted flex flex-col items-center justify-center gap-2"
-                style={{ width: '160px', height: '120px' }}
+                className={`rounded-lg flex flex-col items-center justify-center gap-2 ${isMine ? '' : 'bg-muted'}`}
+                // 我方占位块在 primary 气泡上叠白色半透明层（两模式都成立）；对方走 muted token。
+                // 旧版统一 bg-muted + 白字：浅色下白字压浅灰底不可读。
+                style={{ width: '160px', height: '120px', backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : undefined }}
               >
                 <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
                   {prog.stage === 'compressing' ? '压缩中' : `上传中 ${prog.percent}%`}
                 </Text>
                 {/* 轨道 + 填充：宽度用 inline style（禁用 Tailwind 任意值），半透明也必须 inline */}
-                <View className="w-full rounded-full overflow-hidden" style={{ height: '4px', backgroundColor: 'rgba(255, 255, 255, 0.35)' }}>
+                <View className="w-full rounded-full overflow-hidden" style={{ height: '4px', backgroundColor: isMine ? 'rgba(255, 255, 255, 0.35)' : 'var(--border, #e2e8f0)' }}>
                   <View
                     className="h-full rounded-full"
                     style={{
                       width: `${prog.percent}%`,
-                      backgroundColor: isMine ? '#ffffff' : 'var(--primary, #0ea5e9)',
+                      backgroundColor: isMine ? 'var(--primary-foreground, #ffffff)' : 'var(--primary, #0ea5e9)',
                       transition: 'width 200ms ease-out',
                     }}
                   />
@@ -2992,8 +3000,8 @@ export default function ChatPage() {
           }
           return (
             <View
-              className="rounded-lg bg-muted flex items-center justify-center"
-              style={{ width: '160px', height: '120px' }}
+              className={`rounded-lg flex items-center justify-center ${isMine ? '' : 'bg-muted'}`}
+              style={{ width: '160px', height: '120px', backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : undefined }}
             >
               <Text className={`text-xs ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
                 {msg.media_url ? '图片加载失败' : prog?.stage === 'cancelled' ? '已取消' : '图片待发送'}
@@ -3042,7 +3050,9 @@ export default function ChatPage() {
             style={{ width: '200px' }}
           >
             <View
-              className={`shrink-0 rounded-lg ${isMine ? 'bg-primary' : 'bg-muted'} w-9 h-9 flex items-center justify-center`}
+              // 我方图标块叠白色半透明层与气泡拉开层级（bg-primary 与气泡同色会融成一片）
+              style={isMine ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' } : undefined}
+              className={`shrink-0 rounded-lg ${isMine ? '' : 'bg-muted'} w-9 h-9 flex items-center justify-center`}
             >
               {/* 图标类名必须是字面量：动态拼接 Tailwind 扫不到、不会打包 */}
               <View className={`${iconCls} w-5 h-5 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
@@ -3073,8 +3083,8 @@ export default function ChatPage() {
         if (!loc) {
           return (
             <View
-              className="rounded-lg bg-muted flex items-center justify-center"
-              style={{ width: '180px', height: '80px' }}
+              className={`rounded-lg flex items-center justify-center ${isMine ? '' : 'bg-muted'}`}
+              style={{ width: '180px', height: '80px', backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : undefined }}
             >
               <Text className={`text-xs ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
                 位置信息不可用
@@ -3102,7 +3112,9 @@ export default function ChatPage() {
             {/* 图标块：与文件消息卡片同款版式（圆角方形 + 居中图标），
                 底色随气泡归属切换，保证聊天流里各类卡片观感统一。 */}
             <View
-              className={`shrink-0 rounded-lg ${isMine ? 'bg-primary' : 'bg-muted'} w-9 h-9 flex items-center justify-center`}
+              // 我方图标块叠白色半透明层与气泡拉开层级（bg-primary 与气泡同色会融成一片）
+              style={isMine ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' } : undefined}
+              className={`shrink-0 rounded-lg ${isMine ? '' : 'bg-muted'} w-9 h-9 flex items-center justify-center`}
             >
               <View className={`i-lucide-map-pin w-5 h-5 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
             </View>
@@ -3144,13 +3156,13 @@ export default function ChatPage() {
             >
               {/* 类名必须字面量三元：动态拼接 `i-lucide-${...}` Tailwind 扫描不到，
                   实测 dist/app-origin.wxss 里 .i-lucide-play/.i-lucide-pause 均缺失，图标渲染为空白 */}
-              <View className={isPlaying ? 'i-lucide-pause w-5 h-5' : 'i-lucide-play w-5 h-5'} />
+              <View className={`${isPlaying ? 'i-lucide-pause' : 'i-lucide-play'} w-5 h-5 ${isMine ? 'text-primary-foreground' : 'text-foreground'}`} />
               <Text className={`text-sm ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                 {msg.content}
               </Text>
               {isPlaying && (
                 <View className="ml-1">
-                  <View className="i-lucide-volume-2 w-4 h-4 animate-pulse" />
+                  <View className={`i-lucide-volume-2 w-4 h-4 animate-pulse ${isMine ? 'text-primary-foreground' : 'text-foreground'}`} />
                 </View>
               )}
             </View>
@@ -3161,13 +3173,14 @@ export default function ChatPage() {
                   toggleTranscript(msg.id);
                 }}
                 className="mt-2 rounded-lg px-3 py-2"
+                // 转写块：我方在 primary 气泡上叠白色半透明层（其内按钮同理，两模式都成立，保留字面量）
                 style={{
                   backgroundColor: isMine ? 'rgba(255, 255, 255, 0.16)' : 'var(--muted, #f1f5f9)',
                 }}
               >
                 {isTranscribing ? (
                   <View className="flex flex-row items-center gap-2">
-                    <View className="i-lucide-loader-2 w-4 h-4 animate-spin" />
+                    <View className={`i-lucide-loader-2 w-4 h-4 animate-spin ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
                     <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
                       正在识别语音…
                     </Text>
@@ -3178,13 +3191,14 @@ export default function ChatPage() {
                         按钮必须 e.stopPropagation()，否则点它会连带触发整块折叠/展开。 */}
                     <View className="flex flex-row items-center gap-1">
                       <Text
-                        className={`text-xs leading-none ${failed ? '' : isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}
-                        style={failed ? { color: '#f87171' } : undefined}
+                        // 失败标签：对方气泡走 text-destructive；我方气泡是 primary 底，
+                        // 红字压蓝底两模式对比都不足，改用气泡前景色（文案本身已表明失败）。
+                        className={`text-xs leading-none ${failed ? (isMine ? 'text-bubble-mine-foreground font-medium' : 'text-destructive') : isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}
                       >
                         {failed ? '识别失败' : '文字转换'}
                       </Text>
                       {!failed && (
-                        <View className={`i-lucide-chevron-${expanded ? 'up' : 'down'} w-3 h-3`} />
+                        <View className={`i-lucide-chevron-${expanded ? 'up' : 'down'} w-3 h-3 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
                       )}
                       {!failed && expanded && (
                         <Text className={`text-xs leading-none ml-1 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
@@ -3214,7 +3228,7 @@ export default function ChatPage() {
                             className="flex flex-row items-center gap-1 px-2 py-1 rounded-full active:opacity-60"
                             style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
-                            <View className="i-lucide-copy w-3 h-3" />
+                            <View className={`i-lucide-copy w-3 h-3 ${isMine ? 'text-primary-foreground' : 'text-foreground'}`} />
                             <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                               复制
                             </Text>
@@ -3291,7 +3305,7 @@ export default function ChatPage() {
   if (!loaded && messages.length === 0 && !hasProfileCache) {
     logDbg('[chat] ⏳ auth 未就绪且无本地缓存，显示加载态');
     return (
-      <View className="min-h-screen flex items-center justify-center bg-background">
+      <View className={`min-h-screen flex items-center justify-center bg-background ${themeClass}`}>
         <View className="flex flex-col items-center gap-4">
           <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
           <Text className="text-muted-foreground text-sm">正在加载...</Text>
@@ -3312,7 +3326,7 @@ export default function ChatPage() {
   return (
     <ErrorBoundary route="pages/chat/index">
     <PrivacyShield>
-      <View className="min-h-screen flex flex-col bg-background">
+      <View className={`min-h-screen flex flex-col bg-background ${themeClass}`}>
         {/* 顶部导航栏 */}
       <View
         className="flex items-center gap-3 px-3 py-3 bg-card border-b border-border"
@@ -3358,7 +3372,7 @@ export default function ChatPage() {
                 // 配色统一走 presenceDotColor（三态真源）：在线=亮绿、不在当前=琥珀、离线=中灰。
                 // ⚠️ 离线现在**也画点**（用户要求三态区分更明显）：旧版离线不画点，
                 //    与「老账号无数据」在视觉上无法区分，看起来像渲染缺失。
-                const dotColor = peerTyping ? PRESENCE_DOT_COLORS.online : presenceDotColor(ps);
+                const dotColor = peerTyping ? presenceDotColors(resolvedTheme).online : presenceDotColor(ps, resolvedTheme);
                 if (!dotColor) return null;
                 // 量到宽度前（首帧）用 inline 让位紧跟文字，量到后按 px 精确贴名字右缘
                 return (
@@ -3740,7 +3754,7 @@ export default function ChatPage() {
                       <View
                         key={`recent-${emoji}`}
                         onClick={() => onPickEmoji(emoji)}
-                        className="flex items-center justify-center h-12 bg-muted rounded-lg active:bg-secondary"
+                        className="flex items-center justify-center h-12 bg-muted rounded-lg active:bg-secondary active:opacity-70"
                       >
                         <Text className="text-2xl">{emoji}</Text>
                       </View>
@@ -3753,7 +3767,7 @@ export default function ChatPage() {
                   <View
                     key={index}
                     onClick={() => onPickEmoji(emoji)}
-                    className="flex items-center justify-center h-12 bg-secondary rounded-lg active:bg-muted"
+                    className="flex items-center justify-center h-12 bg-secondary rounded-lg active:bg-muted active:opacity-70"
                   >
                     <Text className="text-2xl">{emoji}</Text>
                   </View>
@@ -3790,7 +3804,7 @@ export default function ChatPage() {
                 setInputSelection(next.length);
                 logDbg(`[chat] ⌫ 表情面板退格：${chars.length} → ${Array.from(next).length} 字符`);
               }}
-              className="flex items-center justify-center w-12 h-9 rounded-lg bg-secondary active:bg-muted"
+              className="flex items-center justify-center w-12 h-9 rounded-lg bg-secondary active:bg-muted active:opacity-70"
             >
               <View className="i-lucide-delete w-5 h-5 text-muted-foreground" />
             </View>
@@ -3825,6 +3839,7 @@ export default function ChatPage() {
       {/* H5 端图片放大查看器：全屏遮罩 + 左右滑动翻页（ScrollView horizontal），
           底部「n / 总数」指示，点任意处或右上角 × 关闭（小程序端走 previewImage 不进这里） */}
       {zoomViewer && (
+        // 图片预览全屏黑底 + 白色控件：两模式都应如此，保留字面量不走 token
         <View
           style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.9)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}
           onClick={() => { logDbg('[chat] 关闭图片放大查看'); setZoomViewer(null); }}
@@ -3868,7 +3883,7 @@ export default function ChatPage() {
 
       {/* 录音状态提示 */}
       {isRecording && (
-        <View style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}>
+        <View style={{ position: 'fixed', inset: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}>
           <View className="bg-card rounded-2xl p-8 flex flex-col items-center gap-4">
             <View className="i-lucide-mic w-16 h-16 text-destructive animate-pulse" />
             <Text className="text-foreground text-lg font-bold">正在录音</Text>
@@ -3927,7 +3942,7 @@ export default function ChatPage() {
           <View
             onClick={(e) => { e.stopPropagation(); handleCancelUpload(); }}
             className="px-3 py-1 rounded-full"
-            style={{ backgroundColor: 'rgba(220, 38, 38, 0.08)', borderColor: 'rgba(220, 38, 38, 0.4)', borderWidth: '1px' }}
+            style={{ backgroundColor: 'var(--destructive-soft, rgba(220, 38, 38, 0.08))', borderColor: 'var(--destructive-border, rgba(220, 38, 38, 0.4))', borderWidth: '1px' }}
           >
             <Text className="text-xs leading-none" style={{ color: 'var(--destructive, #dc2626)' }}>取消</Text>
           </View>
@@ -3964,7 +3979,7 @@ export default function ChatPage() {
             </View>
 
             {/* 输入框容器 */}
-            <View className="flex-1 bg-white rounded-lg px-3 py-2 border border-border flex flex-row items-center gap-2">
+            <View className="flex-1 bg-card rounded-lg px-3 py-2 border border-border flex flex-row items-center gap-2">
               <Input
                 ref={inputRef}
                 className="flex-1 bg-transparent text-foreground"
@@ -4062,7 +4077,7 @@ export default function ChatPage() {
       {/* 转写复制降级弹层：剪贴板被拒（真机常见 errno 112）时打开，长按可选中文本手动复制 */}
       {transcriptCopyText !== '' && (
         <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', zIndex: 1000 }}
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', zIndex: 1000 }}
           onClick={() => setTranscriptCopyText('')}
         >
           <View
@@ -4109,7 +4124,7 @@ export default function ChatPage() {
       {stepsCardOpen && !!peerId && !!user && (
         <View
           className="fixed inset-0 z-50 flex items-center justify-center px-6"
-          style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
           onClick={() => {
             logDbg('[chat] 关闭步数对比弹层');
             bumpGuard(genRef.current);

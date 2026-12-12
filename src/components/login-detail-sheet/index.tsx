@@ -15,7 +15,7 @@ interface Props {
 /**
  * 「登录明细」弹层：逐条列出对方在我离开聊天区窗口内的历次登录时间点。
  * 外壳照抄 forgot-password-sheet 的纯 View 遮罩模式（小程序端 Modal 样式不可控）：
- * fixed inset-0 + z-50 + inline rgba 遮罩（bg-black/50 这类透明度简写被 eslint 禁用），
+ * fixed inset-0 + z-50 + inline var(--overlay) 遮罩（透明度简写类名被 eslint 禁用），
  * 点遮罩关闭、面板内 stopPropagation 防误关。
  */
 export default function LoginDetailSheet({ peerName, stats, window: win, onClose }: Props) {
@@ -35,7 +35,7 @@ export default function LoginDetailSheet({ peerName, stats, window: win, onClose
   return (
     <View
       className="fixed inset-0 z-50 flex items-center justify-center px-8"
-      style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
+      style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
       onClick={onClose}
     >
       <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
@@ -62,7 +62,7 @@ export default function LoginDetailSheet({ peerName, stats, window: win, onClose
               >
                 <View
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: i === 0 ? '#22c55e' : '#9ca3af' }}
+                  style={{ backgroundColor: i === 0 ? 'var(--success, #22c55e)' : 'var(--muted-foreground, #9ca3af)' }}
                 />
                 <Text className="text-sm text-foreground flex-1">{formatLoginDetailTime(iso)}</Text>
                 {i === 0 && (

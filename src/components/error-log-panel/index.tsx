@@ -3,6 +3,7 @@ import Taro from '@tarojs/taro';
 import { useState } from 'react';
 import { clearErrorLog, formatErrorEntry, readErrorLog, type ErrorLogEntry } from '@/lib/error-log';
 import { logDbg } from '@/lib/logger';
+import { useThemeStore } from '@/store/theme-store';
 
 /**
  * 「我的」页的错误记录面板：列出本机记录过的页面崩溃与未捕获异常。
@@ -69,7 +70,8 @@ export default function ErrorLogPanel({ onToggle }: { onToggle?: () => void }) {
       title: '清空错误记录',
       content: '清空后无法恢复，确定继续吗？',
       confirmText: '清空',
-      confirmColor: '#dc2626',
+      // 原生 Modal 不吃 CSS 变量，按 systemTheme 选值（原生层只跟随系统，手动偏好不影响原生弹层底色）（=--destructive 两套值）
+      confirmColor: useThemeStore.getState().systemTheme === 'dark' ? '#f87171' : '#dc2626',
     });
     if (!res.confirm) return;
     clearErrorLog();

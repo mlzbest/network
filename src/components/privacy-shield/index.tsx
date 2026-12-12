@@ -283,6 +283,8 @@ export default function PrivacyShield({ children }: { children: ReactNode }) {
             right: 0,
             bottom: 0,
             zIndex: 9999,
+            // 遮罩语义：两模式都应为黑底（背景图未加载/失败时也不露下层内容），保留字面量不走 token
+            backgroundColor: '#000000',
           }}
           className="flex flex-col items-center justify-end pb-24"
         >
@@ -304,6 +306,7 @@ export default function PrivacyShield({ children }: { children: ReactNode }) {
             style={{ zIndex: 1 }}
             onClick={handleLockTap}
           >
+            {/* 黑底上的白锁：遮罩语义，两模式都成立，保留字面量 */}
             <View className="i-lucide-lock w-16 h-16" style={{ color: '#ffffff' }} />
           </View>
         </View>

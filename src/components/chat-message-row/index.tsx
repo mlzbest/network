@@ -131,7 +131,7 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
                 isSelected ? 'bg-primary border-primary' : 'border-muted-foreground'
               }`}
             >
-              {isSelected && <View className="i-lucide-check w-4 h-4 text-white" />}
+              {isSelected && <View className="i-lucide-check w-4 h-4 text-primary-foreground" />}
             </View>
           </View>
         )}
@@ -154,7 +154,7 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
           <View
             id={isLast ? 'msg-bubble-last' : undefined}
             style={{ width: 'max-content', maxWidth: '100%' }}
-            className={`rounded-2xl px-3 py-2 ${isMine ? 'bg-primary rounded-br-sm' : 'bg-card border border-border rounded-bl-sm'} ${
+            className={`rounded-2xl px-3 py-2 ${isMine ? 'bg-bubble-mine rounded-br-sm' : 'bg-bubble-other border border-border rounded-bl-sm'} ${
               isFailed ? 'opacity-50' : ''
             } ${selectMode && isSelected ? 'opacity-80' : ''} ${
               isHighlighted ? 'ring-2 ring-primary' : ''
@@ -170,12 +170,15 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
                   if (quoteGone) return;
                   onQuoteTap(msg.reply_to_id!);
                 }}
-                className={`mb-1 rounded-lg px-2 py-1 ${isMine ? 'bg-white' : 'bg-muted'} ${
-                  isMine ? 'border-l-2 border-primary' : 'border-l-2 border-border'
+                // 我方引用块：primary 气泡上叠白色半透明层（两模式都成立，保留字面量），
+                // 不再用 bg-white 实底——深色下会在气泡里贴一块刺眼白块。
+                style={isMine ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' } : undefined}
+                className={`mb-1 rounded-lg px-2 py-1 ${isMine ? '' : 'bg-muted'} ${
+                  isMine ? 'border-l-2 border-bubble-mine-foreground' : 'border-l-2 border-border'
                 } ${quoteGone ? 'opacity-50' : ''}`}
               >
                 <Text
-                  className={`text-xs ${isMine ? 'text-muted-foreground' : 'text-secondary-foreground'}`}
+                  className={`text-xs ${isMine ? 'text-bubble-mine-foreground' : 'text-secondary-foreground'}`}
                   style={{
                     display: '-webkit-box',
                     WebkitBoxOrient: 'vertical',
