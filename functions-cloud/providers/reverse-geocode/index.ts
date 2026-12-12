@@ -230,7 +230,7 @@ export const mainHandler = async (
   context?: unknown,
 ): Promise<ReverseGeoResult> => {
   const functionName = 'reverse-geocode';
-  const requestId = Math.random().toString(36).slice(2, 10);
+  const requestId = crypto.randomUUID().slice(0, 8);
   const startTime = Date.now();
 
   const rawBody = event?.body ?? event;
@@ -238,8 +238,9 @@ export const mainHandler = async (
     ? JSON.parse(rawBody)
     : rawBody) as { lat?: unknown; lng?: unknown };
 
-  const lat = Number(body?.lat);
-  const lng = Number(body?.lng);
+  // Number(null)===0 会把缺失坐标误判为 (0,0)，须先排除 null/空串/缺失
+  const lat = body?.lat === null || body?.lat === undefined || body?.lat === '' ? NaN : Number(body.lat);
+  const lng = body?.lng === null || body?.lng === undefined || body?.lng === '' ? NaN : Number(body.lng);
 
   // 坐标合法性必须严格校验：非法坐标发给高德会消耗一次配额并返回错误，
   // 而这类错误对排查毫无价值（前端 bug 应该在前端暴露）。

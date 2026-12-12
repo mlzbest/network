@@ -505,7 +505,7 @@ export const mainHandler = async (
   event: Record<string, unknown>,
   context?: unknown,
 ): Promise<AsrResponse> => {
-  const requestId = Math.random().toString(36).slice(2, 10);
+  const requestId = crypto.randomUUID().slice(0, 8);
   const startTime = Date.now();
   // 限流（进程内）：ASR 消耗第三方配额，按 IP 限频；TCB 未必带 IP，取不到时共享桶放宽
   const headers = (event?.headers ?? {}) as Record<string, unknown>;

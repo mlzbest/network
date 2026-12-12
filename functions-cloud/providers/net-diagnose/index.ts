@@ -1036,3 +1036,7 @@ export const mainHandler = async (
     return { item, status: 'fail', summary: `检测异常: ${message}`, detail: {}, durationMs: Date.now() };
   }
 };
+
+// TCB 默认 handler 为 index.main，与 mainHandler 同一实现
+export const main = mainHandler;
+export default mainHandler;

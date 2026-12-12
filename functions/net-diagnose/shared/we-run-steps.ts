@@ -350,8 +350,28 @@ async function verifyBearerUid(req: Request): Promise<string | null> {
  * 入口分发：由宿主函数的路由在识别到 `action=steps-query` / `action=steps-sync` 时调用。
  * 返回 Response，宿主直接透传（不套诊断项的 ItemResult 结构）。
  */
+// 进程内限流（多实例不共享、冷启动清零）：防刷 jscode2session/解密与步数查询
+const rateHits = new Map<string, number[]>();
+function allowRate(key: string, max: number): boolean {
+  const now = Date.now();
+  if (rateHits.size > 10_000) rateHits.clear();
+  const list = (rateHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (list.length >= max) {
+    rateHits.set(key, list);
+    return false;
+  }
+  list.push(now);
+  rateHits.set(key, list);
+  return true;
+}
+
 export async function handleWeRunSteps(req: Request, requestId: string): Promise<Response> {
   const startTime = Date.now();
+  const clientIp = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown')
+    .split(',')[0].trim() || 'unknown';
+  if (!allowRate(`steps:ip:${clientIp}`, clientIp === 'unknown' ? 600 : 60)) {
+    return json({ error: '步数请求过于频繁，请稍后再试' }, 429);
+  }
   const body = (await req.json()) as Json;
   const action = typeof body.action === 'string' ? body.action : '';
 

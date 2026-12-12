@@ -12,7 +12,7 @@ import { getMailConfig, sendRecoveryCode } from './mail.js';
  *
  * 挂在与旧网关相同的路径 `/functions/v1/<name>`：前端在 selfhost 模式下
  * `supabaseUrl = VITE_SELFHOST_API_BASE`，原有 `${supabaseUrl}/functions/v1/set-account-email`
- * 等调用 URL 一字不改即可命中本路由（net-diagnose / ai-chat 仍走 TCB/Workers 承载层）。
+ * 等调用 URL 一字不改即可命中本路由（net-diagnose / ai-chat 仍走承载层或 Edge 回落）。
  *
  * 迁移的两个函数：
  * - set-account-email：改登录邮箱 + 找回密码（发验证码 / 校验改密）双通道

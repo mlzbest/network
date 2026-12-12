@@ -227,8 +227,11 @@ async function deliver(
   conn: Deno.Conn,
   opts: MailOptions & { user?: string; pass?: string },
   sink: string[],
+  skipGreeting = false,
 ): Promise<void> {
-  expect(await readReply(conn, sink), [220], '连接邮件服务器', sink);
+  if (!skipGreeting) {
+    expect(await readReply(conn, sink), [220], '连接邮件服务器', sink);
+  }
   await writeLine(conn, 'EHLO meoo.edge');
   expect(await readReply(conn, sink), [250], 'EHLO', sink);
 
@@ -301,24 +304,33 @@ async function sendViaExternal(
       return;
     }
 
-    // STARTTLS：明文握手升级到 TLS，再重新建 TLS 连接走完整流程
+    // STARTTLS：同一连接上升级 TLS（Deno.startTls）。旧实现关掉明文连接再对
+    // 587 端口 connectTls，服务端等的是明文问候、必然握手失败。
     const plain = await Deno.connect({ hostname: opts.host, port: opts.port });
+    let secure: Deno.Conn;
     try {
       expect(await readReply(plain, sink), [220], '连接邮件服务器', sink);
       await writeLine(plain, 'EHLO meoo.edge');
-      expect(await readReply(plain, sink), [250], 'EHLO', sink);
+      const ehlo = await readReply(plain, sink);
+      expect(ehlo, [250], 'EHLO', sink);
+      if (!/STARTTLS/i.test(ehlo)) {
+        throw new SmtpError('邮件服务器未提供 STARTTLS，拒绝在明文连接上发送凭据');
+      }
       await writeLine(plain, 'STARTTLS');
       expect(await readReply(plain, sink), [220], 'STARTTLS', sink);
-    } finally {
+      secure = await Deno.startTls(plain, { hostname: opts.host });
+    } catch (err) {
       try {
         plain.close();
       } catch {
         /* 忽略 */
       }
+      throw err;
     }
-    const secure = await Deno.connectTls({ hostname: opts.host, port: opts.port });
     try {
-      await deliver(secure, opts, sink);
+      // deliver 会再走一遍问候/EHLO/AUTH；STARTTLS 后服务端不再发 220 问候，
+      // 故这里手动走 EHLO 起的流程，不复用 deliver 的问候等待。
+      await deliver(secure, opts, sink, true);
     } finally {
       try {
         secure.close();

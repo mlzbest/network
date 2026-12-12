@@ -27,7 +27,9 @@
 type Json = Record<string, unknown>;
 
 function json(body: Json, status = 200): Response {
-  return new Response(JSON.stringify(body), {
+  // 错误响应统一带 ok:false，与承载层版形状一致
+  const payload = 'error' in body && !('ok' in body) ? { ok: false, ...body } : body;
+  return new Response(JSON.stringify(payload), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
@@ -229,8 +231,8 @@ export async function handleReverseGeocode(req: Request, requestId: string): Pro
   const startTime = Date.now();
   try {
     const body = (await req.json().catch(() => ({}))) as { lat?: unknown; lng?: unknown };
-    const lat = Number(body.lat);
-    const lng = Number(body.lng);
+    const lat = body.lat === null || body.lat === undefined || body.lat === '' ? NaN : Number(body.lat);
+    const lng = body.lng === null || body.lng === undefined || body.lng === '' ? NaN : Number(body.lng);
 
     // 坐标合法性必须严格校验：非法坐标发给高德会消耗一次配额并返回错误，
     // 而这类错误对排查毫无价值（前端 bug 应该在前端暴露）。

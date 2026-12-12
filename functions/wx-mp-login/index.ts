@@ -1,8 +1,7 @@
 /**
- * ⚠️ DEPRECATED（Task #5）：本函数已被 WorkBuddy Cloud 的 `cloudAuth.signInWithWechat` 替代。
- * 前端 `src/supabase/wx-mp-login.ts` 已切到 SDK 直连微信登录，本函数不再被调用。
- * 保留代码仅作为「外部承载回滚」参考；正式切换外部承载后可删除整个目录。
- * 详见 `functions-cloud/wx-mp-login.retired.md`。
+ * 状态：legacy 分支（默认）仍在用本函数（src/supabase/wx-mp-login.ts 的
+ * legacyWxLogin）；cloud 分支才走 WorkBuddy `cloudAuth.signInWithWechat`，
+ * selfhost 分支走后端同名路由。勿删。背景见 functions-cloud/wx-mp-login.retired.md。
  *
  * 微信小程序登录 Edge Function
  *
@@ -48,6 +47,21 @@ function isEmailAlreadyExistsError(err: unknown): boolean {
   return msg.includes('already') && (msg.includes('registered') || msg.includes('exists'));
 }
 
+// 进程内限流（多实例不共享、冷启动清零）：code 虽为一次性凭据，仍防刷 jscode2session 配额
+const rateHits = new Map<string, number[]>();
+function allowRate(key: string, max: number): boolean {
+  const now = Date.now();
+  if (rateHits.size > 10_000) rateHits.clear();
+  const list = (rateHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (list.length >= max) {
+    rateHits.set(key, list);
+    return false;
+  }
+  list.push(now);
+  rateHits.set(key, list);
+  return true;
+}
+
 Deno.serve(async (req) => {
   const functionName = 'wx-mp-login';
   const requestId = crypto.randomUUID().slice(0, 8);
@@ -56,6 +70,15 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     console.info(`[${functionName}] CORS preflight ${requestId}`);
     return new Response('ok', { headers: corsHeaders });
+  }
+
+  const clientIp = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown')
+    .split(',')[0].trim() || 'unknown';
+  if (!allowRate(`wx-login:ip:${clientIp}`, clientIp === 'unknown' ? 300 : 30)) {
+    return new Response(JSON.stringify({ error: '登录请求过于频繁，请稍后再试' }), {
+      status: 429,
+      headers: corsHeaders,
+    });
   }
 
   try {
