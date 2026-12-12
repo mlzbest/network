@@ -1,47 +1,45 @@
-# Meoo 项目开发指南
+# network-view
 
-本项目从 [Meoo](https://meoo.space) 平台导出，修改后可重新导入。
-以下规则确保项目能被平台正确识别和恢复，请在使用本地 AI 工具（Cursor / Copilot / Claude Code 等）开发时遵守。
+微信小程序聊天应用（Taro 4.2 + React 18 + TypeScript + zustand），从 Meoo 平台导出后持续自维护。
+入口是伪装成网络诊断工具的 ping 页，暗号登录后进入聊天（chats / chat / profile）。
 
-## 启动项目
+## 快速开始
 
 ```bash
-pnpm install
-pnpm dev
+pnpm install          # pnpm 9，见 package.json packageManager
+pnpm dev:weapp        # 微信小程序 watch 构建，产物 dist/ 用微信开发者工具打开
+pnpm dev:web          # H5 watch 构建
+pnpm build:weapp      # 小程序正式构建
+pnpm validate         # 唯一校验入口：eslint(零警告) + tsc，输出务必完整看
 ```
 
-开发服务器端口：**3015**（`http://localhost:3015`）
+环境变量模板见 `.env.example` / `.env.miniprogram.example`（真实值不入库）。
 
-## 开发约束
+## 后端现状（双通道）
 
-- **技术栈**：react + vite，不要更换框架或构建工具（如切换为 Angular / Svelte），否则导入时会被拒绝
-- **不要删除以下文件**：`meoo-manifest.json`、`meoo-cloud-snapshot.json`（重新导入时需要；同名隐藏文件为平台兼容副本）
+鉴权/数据由 `VITE_AUTH_BACKEND` 选择，`src/supabase/client.ts` 是唯一收口：
 
-## 云服务（Supabase）
+- **legacy（默认）**：Meoo Cloud Supabase 网关。账号为「用户名 + 密码 + `{username}@meoo.local` 占位邮箱」，
+  请求必须带 `OneDay-App-Id` 头。数据库结构在 `migrations/`（新增幂等 SQL，勿改旧文件），
+  Edge Functions 在 `functions/<名>/index.ts`。
+- **selfhost**：自建后端 `backend/`（Fastify + JWT + Socket.IO，Postgres / Cloudflare Workers + D1 双通道），
+  API 域名 `api.maolizheng.asia`（已 ICP 备案）。部署脚本在 `deploy/`，
+  容器编排见 `docker-compose*.yml` 与 `Caddyfile`。
+- **cloud**：WorkBuddy Cloud SDK 预留分支，`signUp` 强制 OTP 无法承载纯账密注册，当前不可用，仅作移植预留。
 
-### 数据库
+外部能力（ASR/SMTP/诊断/逆地理/relay）走 `VITE_CLOUD_FN_*` 承载层，未配置时回落 `/functions/v1/*`。
 
-- `src/supabase/client.ts` — Supabase 客户端配置，**不要删除或重命名此文件**（平台靠它检测云服务状态）
-- 修改数据库结构时，在 `migrations/` 目录下**新增** `.sql` 文件，不要修改或删除已有的 migration 文件
-- 命名格式：`YYYYMMDD_HHmmss_name.sql`，name 为纯小写 snake_case（如 `20260605_120000_add_orders_table.sql`）
-- 平台按文件名字典序执行，时间戳前缀保证顺序
-- **必须使用幂等语法**：`CREATE TABLE IF NOT EXISTS`、`CREATE OR REPLACE FUNCTION`、`DROP ... IF EXISTS` + `CREATE`，因为导入时所有 migration 会重新执行
-- SQL 内容为纯 DDL（CREATE / ALTER / DROP），整个文件作为一条语句执行
+## 部署顺序（重要）
 
-### Edge Functions
+涉及数据库权限收紧类 migration 时：**先发布新前端，再执行 migration**，
+否则旧版小程序的 `select('*')` 会被列级权限整单拒绝；
+后端与前端存储改动需同批上线。Edge Function 改动需重新部署才生效。
 
-- 云函数放在 `functions/<函数名>/index.ts`
-- 每个函数一个目录，入口必须是 `index.ts`
-- 导入后平台会自动部署所有检测到的云函数
+小程序代码上传走 `deploy/upload-miniprogram.mjs`（私钥文件路径传参，密钥不入库）；
+服务器域名配置走 `deploy/wechat-domain.mjs`（mock 测试：`node deploy/wechat-domain.test.mjs`）。
 
-### 环境变量
+## 约定
 
-- 系统变量（`SUPABASE_URL`、`SUPABASE_ANON_KEY` 等）导入后自动配置，无需手动管理
-- 自定义环境变量（如第三方 API Key）导入后需要在平台上重新设置
-
-## 导入回平台
-
-1. 将项目打包为 ZIP（排除 `node_modules`、`.git`、`dist` 目录）
-2. 在 Meoo 首页点击输入框的「+」→「导入项目」
-3. 上传 ZIP → 平台自动验证 → 创建新项目
-4. 点击「确认开启云服务」一键恢复数据库和云函数
+- 架构与已知坑见 `AGENTS.md`（页面 → store → `src/api/` → 后端，页面禁止直连 supabase client）。
+- `meoo-manifest.json` / `meoo-cloud-snapshot.json` 及同名隐藏副本不要删（Meoo 重新导入需要）。
+- CI：`.github/workflows/ci.yml` 跑前端 validate、deploy mock 测试与后端 typecheck。

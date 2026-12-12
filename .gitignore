@@ -162,3 +162,6 @@ deploy/.backups/
 
 # 根目录一次性上传脚本（曾含明文密钥，禁止再入库；正式上传走 deploy/upload-miniprogram.mjs）
 /upload_*.js
+
+# 本地构建产物打包（勿提交，历史 code.zip 为 2026-09 旧构建）
+code.zip

@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'wechat-domain.mjs');
-const TARGET = 'https://api.maolizheng.xyz';
+const TARGET = 'https://api.maolizheng.asia';
 const PORT = 8794;
 const SCOPES = ['requestdomain', 'uploaddomain', 'downloaddomain'];
 
