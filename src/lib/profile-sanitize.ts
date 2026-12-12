@@ -29,7 +29,7 @@ export const PROFILE_PUBLIC_FIELDS = [
 
 const ALLOWED = new Set<string>(PROFILE_PUBLIC_FIELDS);
 
-/** 只保留公开列；敏感列（email/openid/unionid/recovery_*/password_hash）一律剥离。 */
+/** 只保留公开列；敏感列（email/openid/unionid/recovery_* 与 password_hash）一律剥离。 */
 export function sanitizeProfileRow<T extends Record<string, unknown>>(row: T): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
