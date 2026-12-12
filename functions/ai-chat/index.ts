@@ -1,18 +1,13 @@
 /**
- * ai-chat — Meoo AI 文本流式代理 + 运行时模型目录 + 自定义第三方接口中转（原 ai-relay 已合并至此）+ 语音转文字（原 speech-to-text 已合并至此，省云函数额度）
- * POST:
- *   - 平台通道：{ model, messages } → 转发 Meoo AI chat/completions（SSE 流）
- *   - 自定义通道：{ relay: true, baseUrl, apiKey, model, messages } → 直连 <baseUrl>/chat/completions（SSE 流）
- *     安全约束：仅允许 https、host 白名单后缀校验、拒裸 IP/内网域名；Key 仅单次请求内存使用，不落库不打日志。
- *   - 语音识别通道：{ asr: true, audioUrl } → 下载本应用存储桶音频 → 转发外部 ASR → { text }
- *     双供应商路由：配了 BAIDU_API_KEY+BAIDU_SECRET_KEY 优先走百度短语音识别（server_api，JSON+base64，
- *     仅支持 pcm/wav/amr/m4a）；否则回落 OpenAI 兼容 /audio/transcriptions（ASR_BASE_URL/ASR_API_KEY/ASR_MODEL）。
- *     安全约束：audioUrl 必须命中平台存储域名后缀 + public/chat-media 路径；ASR 基址走同一 https 白名单；Key 只从服务端环境变量读取。
- * GET : 拉取模型目录 /meoo-ai/compatible-mode/v1/models（1.5s 超时）
- * AK 仅存于服务端环境变量（平台按项目自动注入），前端不接触。
+ * ai-chat — 语音转文字（ASR 回落入口；原 AI 文本/模型目录/relay 已随 AI 功能下线删除，
+ * 前端唯一消费者是 src/api/asr.ts 未配置承载层时的回落，承载层版见
+ * functions-cloud/providers/asr/index.ts，双份安全逻辑须同步）
+ * POST { asr: true, audioUrl } → 下载本应用存储桶音频 → 转发外部 ASR → { text }
+ *   双供应商路由：配了 BAIDU_API_KEY+BAIDU_SECRET_KEY 优先走百度短语音识别（server_api，JSON+base64，
+ *   仅支持 pcm/wav/amr/m4a）；否则回落 OpenAI 兼容 /audio/transcriptions（ASR_BASE_URL/ASR_API_KEY/ASR_MODEL）。
+ *   安全约束：audioUrl 必须命中平台存储域名后缀 + public/chat-media 路径；ASR 基址走 https 白名单；
+ *   Key 只从服务端环境变量读取。非 asr 请求一律 400。
  */
-const MEOO_AI_BASE_URL = 'https://api.meoo.host';
-
 // 语音识别专用服务商域名后缀（在通用白名单之外补充几家只做 ASR 的厂商）
 // baidubce.com：百度 OAuth 鉴权端点；baidu.com：短语音识别 vop 端点
 const ASR_EXTRA_HOST_SUFFIXES = ['xf-yun.com', 'azure-api.net', 'alibabacloud.com', 'dashscope.cn', 'baidubce.com', 'baidu.com'];
@@ -54,35 +49,11 @@ const ALLOWED_HOST_SUFFIXES = [
   'www.agnes-ai.cn',
 ];
 
-interface ChatMessage {
-  role: string;
-  content: string;
-}
-
 function jsonError(message: string, status: number): Response {
   return new Response(JSON.stringify({ error: message }), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
-}
-
-/** 校验目标地址：必须 https、无凭据、host 命中白名单后缀且非 IP 内网段 */
-function validateBaseUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string' || !raw) return null;
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:') return null;
-  if (u.username || u.password) return null;
-  const host = u.hostname.toLowerCase();
-  // 拒绝裸 IP（防内网/元数据探测）
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host === 'localhost' || host.endsWith('.local')) return null;
-  const allowed = ALLOWED_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
-  if (!allowed) return null;
-  return u.origin + u.pathname.replace(/\/+$/, '');
 }
 
 /**
@@ -461,189 +432,20 @@ async function handleAsr(body: any, requestId: string, startTime: number): Promi
   });
 }
 
-/** 把上游 SSE 流透传给客户端，统计块数与字节数便于排障 */
-function passthroughStream(upstream: Response, requestId: string, startTime: number): Response {
-  const reader = upstream.body!.getReader();
-  let chunkCount = 0;
-  let totalBytes = 0;
-  // 客户端断开标记：客户端超时/切页后连接已关，此时再 enqueue/close 会抛
-  // `The stream controller cannot close or enqueue`。这不是服务端故障，是「对端已走」，
-  // 必须静默收尾并 cancel 上游 reader（否则上游连接会一直挂着直到超时）。
-  let clientGone = false;
-  const readable = new ReadableStream({
-    async start(controller) {
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (clientGone) break;
-          chunkCount++;
-          totalBytes += value.byteLength;
-          controller.enqueue(value);
-        }
-        if (!clientGone) controller.close();
-        console.info(
-          `[ai-chat] stream done ${requestId} chunks=${chunkCount} bytes=${totalBytes} durationMs=${Date.now() - startTime} clientGone=${clientGone}`,
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        // 客户端已断开时 controller 已失效，再 error() 同样会抛，只能记日志后放弃。
-        if (clientGone) {
-          console.info(`[ai-chat] stream aborted by client ${requestId} chunks=${chunkCount} bytes=${totalBytes}`);
-          return;
-        }
-        console.error(`[ai-chat] stream failed ${requestId}: ${message}`);
-        try {
-          controller.error(err);
-        } catch {
-          /* controller 已失效，忽略 */
-        }
-      }
-    },
-    cancel(reason) {
-      // 客户端主动断开（超时 / 切页 / 点停止）会走到这里：标记并释放上游连接。
-      clientGone = true;
-      console.info(
-        `[ai-chat] stream cancelled by client ${requestId} chunks=${chunkCount} bytes=${totalBytes} reason=${String(reason ?? '')}`,
-      );
-      reader.cancel(reason).catch(() => {
-        /* 上游已关闭，忽略 */
-      });
-    },
-  });
-  return new Response(readable, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-    },
-  });
-}
-
 Deno.serve(async (req) => {
   const functionName = 'ai-chat';
   const requestId = crypto.randomUUID().slice(0, 8);
   const startTime = Date.now();
 
   try {
-    // GET 只读取模型目录；失败由前端保留旧列表
-    if (req.method === 'GET') {
-      const projectUrlId = req.headers.get('X-Meoo-Project-Url-Id')?.trim() || '';
-      const projectServiceAK =
-        (projectUrlId ? Deno.env.get(`MEOO_PROJECT_API_KEY_${projectUrlId}`) : '') ||
-        Deno.env.get('MEOO_PROJECT_API_KEY') ||
-        '';
-      if (!projectServiceAK) {
-        console.error(`[${functionName}] no service ak ${requestId} hasProjectHeader=${Boolean(projectUrlId)}`);
-        return jsonError('当前项目的 AI 服务凭证未就绪，请稍后重试', 503);
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
-      try {
-        const response = await fetch(`${MEOO_AI_BASE_URL}/meoo-ai/compatible-mode/v1/models`, {
-          headers: { Authorization: `Bearer ${projectServiceAK}` },
-          signal: controller.signal,
-        });
-        console.info(`[${functionName}] catalog ${requestId} status=${response.status} durationMs=${Date.now() - startTime}`);
-        return new Response(await response.text(), {
-          status: response.status,
-          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-        });
-      } catch {
-        console.warn(`[${functionName}] catalog unavailable ${requestId}`);
-        return jsonError('模型目录暂时不可用', 503);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
     if (req.method !== 'POST') return jsonError('Method Not Allowed', 405);
 
-    const body = await req.json();
-
-    // ===== 语音识别通道（原 speech-to-text，为省云函数额度合并至此）=====
-    // 判据：body.asr === true。该分支不要求 messages，必须放在「messages 不能为空」校验之前短路。
-    if (body.asr === true) {
+    const body = await req.json().catch(() => null);
+    // 唯一通道：语音识别。判据 body.asr === true（与承载层 asr 函数同契约）。
+    if (body?.asr === true) {
       return handleAsr(body, requestId, startTime);
     }
-
-    const messages: ChatMessage[] = Array.isArray(body.messages) ? body.messages : [];
-    if (messages.length === 0) return jsonError('messages 不能为空', 400);
-
-    // ===== 自定义第三方接口中转通道（原 ai-relay）=====
-    if (body.relay === true) {
-      const baseUrl = validateBaseUrl(body.baseUrl);
-      let apiKey: string = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-      const relayModel: string = typeof body.model === 'string' ? body.model.trim() : '';
-      if (!baseUrl) return jsonError('接口地址不合法：需为 https 且属于主流模型服务商域名', 400);
-      // Agnes AI 允许客户端留空 Key，由服务端 Secret（AGNES_API_KEY）兜底注入
-      if (!apiKey && baseUrl.includes('agnes-ai')) {
-        apiKey = Deno.env.get('AGNES_API_KEY') || '';
-      }
-      if (!apiKey) return jsonError('缺少 API Key', 400);
-      if (!relayModel) return jsonError('缺少模型名', 400);
-
-      console.info(`[${functionName}] relay ${requestId} target=${baseUrl} model=${relayModel} messages=${messages.length}`);
-      const upstream = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ model: relayModel, messages, stream: true }),
-      });
-      console.info(`[${functionName}] relay upstream ${requestId} status=${upstream.status} durationMs=${Date.now() - startTime}`);
-      if (!upstream.ok) {
-        const errorBody = await upstream.text();
-        console.error(`[${functionName}] relay upstream failed ${requestId} status=${upstream.status}: ${errorBody.slice(0, 300)}`);
-        return new Response(errorBody, {
-          status: upstream.status,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      return passthroughStream(upstream, requestId, startTime);
-    }
-
-    // ===== 平台 Meoo AI 通道 =====
-    const projectUrlId = req.headers.get('X-Meoo-Project-Url-Id')?.trim() || '';
-    const projectSecretName = `MEOO_PROJECT_API_KEY_${projectUrlId}`;
-    const projectServiceAK =
-      (projectUrlId ? Deno.env.get(projectSecretName) : '') ||
-      Deno.env.get('MEOO_PROJECT_API_KEY') ||
-      '';
-    if (!projectServiceAK) {
-      console.error(`[${functionName}] no service ak ${requestId} hasProjectHeader=${Boolean(projectUrlId)}`);
-      return jsonError('当前项目的 AI 服务凭证未就绪，请稍后重试', 503);
-    }
-
-    const model: string = typeof body.model === 'string' && body.model ? body.model : 'qwen3.6-plus';
-    const lastMessage = messages[messages.length - 1]?.content;
-
-    console.info(`[${functionName}] request ${requestId} model=${model} messages=${messages.length} lastMessageLength=${String(lastMessage ?? '').length}`);
-
-    const response = await fetch(
-      `${MEOO_AI_BASE_URL}/meoo-ai/compatible-mode/v1/chat/completions`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${projectServiceAK}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ model, messages, stream: true }),
-      },
-    );
-    console.info(`[${functionName}] upstream ${requestId} status=${response.status} durationMs=${Date.now() - startTime}`);
-
-    // 转发上游状态码，不吞掉 4xx/5xx
-    if (!response.ok) {
-      const errorBody = await response.text();
-      console.error(`[${functionName}] upstream failed ${requestId} status=${response.status}: ${errorBody.slice(0, 300)}`);
-      return new Response(errorBody, {
-        status: response.status,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    return passthroughStream(response, requestId, startTime);
+    return jsonError('仅支持语音识别请求（{ asr: true, audioUrl }）', 400);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Internal Server Error';
     console.error(`[${functionName}] failed ${requestId}: ${message}`);
