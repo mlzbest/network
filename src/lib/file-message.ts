@@ -132,7 +132,7 @@ export async function openFileMessage(rawUrl: string, fileName: string): Promise
       });
     } else {
       // H5 预览端：新窗口打开（浏览器自行决定内联预览或下载）
-      window.open(url, '_blank');
+      if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     }
   } catch (e: any) {
     try { Taro.hideLoading(); } catch {}

@@ -36,6 +36,11 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>();
 
+/** 登出/切账号时清空：签名 URL 在 TTL 内仍可读，不应跨账号残留 */
+export function clearSignedMediaCache(): void {
+  cache.clear();
+}
+
 /** 从 selfhost 公开直链反解 bucket+path；非该形态（legacy/外链/已签名）返回 null 直通。 */
 export function parseSelfhostMediaUrl(raw: string): { bucket: string; path: string } | null {
   const at = raw.indexOf(PUBLIC_MARKER);

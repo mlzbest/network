@@ -4,6 +4,7 @@ import type { Profile } from '@/api/profiles';
 import * as profilesApi from '@/api/profiles';
 import { loadProfileCache, persistProfileCache, clearProfileCache } from '@/lib/profile-cache';
 import { sanitizeProfileRow } from '@/lib/profile-sanitize';
+import { resolveMediaUrl } from '@/lib/signed-media';
 import { useAuthStore } from './auth-store';
 import { logDbg } from '../lib/logger';
 
@@ -54,8 +55,16 @@ export const avatarLoadedUrls = new Set<string>();
 /** 头像预热：资料一入 store 就提前下载，聊天气泡渲染时直接命中图片缓存。
  * H5 端 new Image() 即可；小程序端 <Image> 不是全局构造函数，
  * 尝试通过原生 wx.createImage（部分基础库提供），否则静默跳过。 */
-export function preloadAvatar(url: string | null | undefined): void {
-  if (!url || avatarLoadedUrls.has(url)) return;
+export function preloadAvatar(rawUrl: string | null | undefined): void {
+  if (!rawUrl || avatarLoadedUrls.has(rawUrl)) return;
+  // 签名开关开时先换签名再预热，否则 enforce 下预热请求 403
+  void resolveMediaUrl(rawUrl).then((url) => {
+    if (!url || avatarLoadedUrls.has(url)) return;
+    preloadAvatarResolved(url, rawUrl);
+  });
+}
+
+function preloadAvatarResolved(url: string, rawUrl: string): void {
   try {
     const g = globalThis as unknown as {
       Image?: new () => { src: string; onload: () => void; onerror: () => void };
@@ -67,6 +76,7 @@ export function preloadAvatar(url: string | null | undefined): void {
     if (!img) return;
     img.onload = () => {
       avatarLoadedUrls.add(url);
+      avatarLoadedUrls.add(rawUrl);
       logDbg(`[profiles-store] 🖼️ 头像预热成功: ${url.slice(0, 50)}`);
     };
     img.onerror = () => {
@@ -176,6 +186,8 @@ export const useProfilesStore = create<ProfilesState>((set, get) => ({
   },
 
   reset: () => {
+    // 取消待落盘防抖：否则登出/切账号后定时器把旧 byId 写回缓存复活
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
     clearProfileCache();
     inflight.clear();
     set({ byId: {} });

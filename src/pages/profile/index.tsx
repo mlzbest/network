@@ -24,6 +24,7 @@ import {
 } from '@/lib/page-guard';
 import PrivacyShield from '@/components/privacy-shield';
 import SignedImage from '@/components/signed-image';
+import { resolveMediaUrl } from '@/lib/signed-media';
 import ChangelogList from '@/components/changelog-list';
 import { formatVersionLabel, RELEASE_VERSION, buildChangelogList, withCurrentVersionPlaceholder } from '@/lib/app-release';
 import { isShieldArmed, getArmedRoute, setMediaPickerGrace, endMediaPickerGrace } from '@/lib/shield-state';
@@ -149,10 +150,12 @@ export default function ProfilePage() {
     if (!url || !url.includes('/chat-media/')) return;
     (async () => {
       try {
+        // 签名开关开时换签名地址探测/下载，enforce 下直链 403
+        const signedUrl = await resolveMediaUrl(url);
         // 探测真实体积（小程序不支持 HEAD，用 GET + Range 只取 1 字节，从 206 响应头拿总大小）
         let total = 0;
         try {
-          const head = await Taro.request({ url, method: 'GET', header: { Range: 'bytes=0-0' } });
+          const head = await Taro.request({ url: signedUrl, method: 'GET', header: { Range: 'bytes=0-0' } });
           const cr = String(head.header?.['content-range'] || head.header?.['Content-Range'] || '');
           total = cr ? Number(cr.split('/')[1]) || 0 : Number(head.header?.['content-length'] || 0);
         } catch (e) {
@@ -167,7 +170,7 @@ export default function ProfilePage() {
         }
         selfHealRef.current = true;
         logDbg(`[profile] 🗜️ 检测到未压缩头像（体积 ${total || '未知'} bytes），开始一次性压缩自愈:`, url.slice(0, 60));
-        const res = await Taro.downloadFile({ url });
+        const res = await Taro.downloadFile({ url: signedUrl });
         if (res.statusCode !== 200) throw new Error(`下载原图失败: ${res.statusCode}`);
         let file: Parameters<typeof compressAndUploadAvatar>[0];
         if (Taro.getEnv() === Taro.ENV_TYPE.WEAPP) {
@@ -512,7 +515,7 @@ export default function ProfilePage() {
 
   // ---------- 清除本地数据（仅本机 Storage，不碰云端） ----------
   /** 聊天相关缓存 key 前缀白名单：按当前账号 uid 精确匹配，绝不清 chat_last_uid_v1 */
-  const CHAT_CACHE_PREFIXES = ['chat_msg_cache_', 'chat_msg_deleted_', 'chat_profile_cache_'];
+  const CHAT_CACHE_PREFIXES = ['chat_msg_cache_', 'chat_msg_deleted_', 'chat_profile_cache_', 'chat_conv_cache_', 'voice_transcript_', 'chat_recent_emojis_v1_'];
 
   const openClearModal = useCallback(() => {
     setClearModalVisible(true);

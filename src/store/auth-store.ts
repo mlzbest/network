@@ -5,6 +5,7 @@ import * as authApi from '@/api/auth';
 import { clearProfileCache, loadProfileCache } from '@/lib/profile-cache';
 import { clearLastLocation } from '@/lib/location-message';
 import { clearChatsTabBadge } from '@/lib/tabbar-badge';
+import { clearSignedMediaCache } from '@/lib/signed-media';
 import { logDbg } from '../lib/logger';
 
 /** 上次登录的用户 id：auth 回调就绪前先用它同步恢复 user，
@@ -119,6 +120,7 @@ useAuthStore.subscribe((s, prev) => {
     // 若 A 账号有 3 条未读时登出，角标会一直留着，B 账号登录后第一眼就看到一个不属于自己的「3」。
     // 这里主动清一次，不依赖 chats 页的 effect——登出时用户可能根本不在会话列表页。
     clearChatsTabBadge();
+    clearSignedMediaCache();
   }
 });
 

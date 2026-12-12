@@ -33,7 +33,7 @@ export function loadProfileCache(): ProfileMap {
     const { uid, map } = wrapper as { uid: string; map: ProfileMap };
     const currentUid = readLastUid();
     if (!currentUid) return {};
-    if (uid && uid !== currentUid) {
+    if (!uid || uid !== currentUid) {
       logDbg(`[profile-cache] ⚠️ 缓存归属(${uid.slice(0, 8)})≠当前用户(${currentUid.slice(0, 8)})，丢弃防串号`);
       return {};
     }
@@ -54,6 +54,7 @@ export function loadProfileCache(): ProfileMap {
 /** 整表覆盖写入（由 store 在完成合并后调用），静默失败不阻塞主流程。
  * 成功/失败都打日志——此前"每次进页都要等网络"的排查关键就在于写入是否真的落盘。 */
 export function persistProfileCache(map: ProfileMap): void {
+  if (!readLastUid()) return; // 登出后不落盘，防旧资料以空归属复活
   try {
     const clean: ProfileMap = {};
     for (const [id, row] of Object.entries(map)) clean[id] = sanitizeProfileRow(row as any) as Profile;
