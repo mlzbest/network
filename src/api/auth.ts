@@ -71,17 +71,17 @@ function isPlaceholderEmail(email: string): boolean {
  *
  * 为什么必须带着它：recovery 令牌在库里只按 user_id 存储、不含邮箱信息，服务端校验时必须
  * 先确定「这枚验证码属于谁」。而 verify 请求发生在用户尚未登录的状态下，拿不到 session，
- * 只能靠发送验证码时服务端返回的 username 做凭据。用模块级变量而非组件 state：重置成功后
+ * 只能靠用户输入的邮箱做凭据（服务端发码响应不再回 username，防枚举）。用模块级变量而非组件 state：重置成功后
  * 弹层即关闭，届时组件状态已不可用；同一时刻只有一个重置流程，不存在并发串号。
  */
-let pendingRecoveryUsername = '';
+let pendingRecoveryEmail = '';
 
-export function setRecoveryUsername(username: string): void {
-  pendingRecoveryUsername = username.trim();
+export function setRecoveryEmail(email: string): void {
+  pendingRecoveryEmail = email.trim().toLowerCase();
 }
 
-export function getRecoveryUsername(): string {
-  return pendingRecoveryUsername;
+export function getRecoveryEmail(): string {
+  return pendingRecoveryEmail;
 }
 
 /** store 内部走 onAuthStateChange 不需要这个；业务侧主动取用 */
@@ -234,6 +234,12 @@ async function serverUsernameLogin(
  * 该链路适用于 legacy / selfhost 双栈（两边都支持纯用户名密码注册）。
  */
 export async function signUpWithUsername(username: string, password: string): Promise<void> {
+  // 与服务端同口径：2-20 位字母/数字/下划线/中文，禁止像邮箱或含特殊字符
+  // （这类账号注册成功也进不了 username-login/找回通道）
+  if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,20}$/.test(username.trim())) {
+    throw new Error('注册失败: 用户名需为 2-20 位字母、数字、下划线或中文');
+  }
+  if (password.length < 6) throw new Error('注册失败: 密码至少 6 位');
   const { error } = await supabase.auth.signUp({
     email: `${username}@meoo.local`,
     password,
@@ -330,9 +336,15 @@ export function getAccountEmail(user: User | null): string {
  * 修改登录邮箱：必须走 set-account-email Edge Function（改 auth.users.email 需要
  * service_role key，不能下发到小程序前端）。函数会用当前 access_token 校验身份，
  * 只允许改自己的账号，并把原占位邮箱留在 meta.placeholder_email 供老通道使用。
- * 成功后把新邮箱同步写 profiles.email —— 找回密码按邮箱定位账号的依据（登录回落已改服务端通道，以 auth.users 为准）。
+ * 两步验证：先发验证码到新邮箱，确认后服务端才改 auth.users.email 并同步 profiles.email。
  */
-export async function updateEmail(newEmail: string): Promise<string> {
+export interface UpdateEmailResult {
+  /** true=验证码已发到新邮箱，待输入确认；false=已完成修改 */
+  pending: boolean;
+  email: string;
+}
+
+export async function updateEmail(newEmail: string, emailCode?: string): Promise<UpdateEmailResult> {
   const trimmed = newEmail.trim().toLowerCase();
   const { data, error } = await supabase.auth.getSession();
   const token = data.session?.access_token;
@@ -341,7 +353,7 @@ export async function updateEmail(newEmail: string): Promise<string> {
     throw new Error('修改邮箱失败: 登录态已失效，请重新登录');
   }
 
-  const res = await Taro.request<{ ok?: boolean; email?: string; error?: string }>({
+  const res = await Taro.request<{ ok?: boolean; pending?: boolean; email?: string; error?: string }>({
     url: `${supabaseUrl}/functions/v1/set-account-email`,
     method: 'POST',
     header: {
@@ -350,7 +362,7 @@ export async function updateEmail(newEmail: string): Promise<string> {
       apikey: supabaseAnonKey,
       'OneDay-App-Id': projectUrlId,
     },
-    data: { email: trimmed },
+    data: emailCode ? { email: trimmed, email_code: emailCode } : { email: trimmed },
     timeout: 30000,
   });
 
@@ -360,24 +372,19 @@ export async function updateEmail(newEmail: string): Promise<string> {
     throw new Error(`修改邮箱失败: ${msg}`);
   }
 
+  if (res.data?.pending) {
+    logDbg('[auth] 📧 改邮箱验证码已发送，待确认:', trimmed);
+    return { pending: true, email: trimmed };
+  }
   const saved = res.data?.email || trimmed;
   logDbg('[auth] ✅ 登录邮箱已更新:', saved);
-
-  // 双写 profiles.email：auth.users 侧已由函数改好，这里补一份给找回密码定位与展示
-  try {
-    const { error: dbErr } = await supabase.from('profiles').update({ email: saved }).eq('id', uid);
-    if (dbErr) console.warn('[auth] 邮箱已改但同步 profiles.email 失败（不影响登录）:', dbErr.message);
-  } catch (e) {
-    console.warn('[auth] 同步 profiles.email 异常:', e);
-  }
-
-  // auth-js 本地缓存的 user 仍是旧邮箱，强制刷新会话让 UI 立刻反映新值
+  // profiles.email 由服务端在确认时同步写（客户端已无 email 列写权限，防绕过验证）
   try {
     await supabase.auth.getSession();
   } catch {
     /* 刷新失败不影响本次修改结果 */
   }
-  return saved;
+  return { pending: false, email: saved };
 }
 
 /** 忘记密码：发送重置验证码邮件的结果（收件地址已脱敏，绝不返回令牌本身） */
@@ -429,7 +436,6 @@ export async function sendPasswordRecoveryCode(email: string): Promise<RecoveryS
     sent?: boolean;
     masked_email?: string;
     expires_in_seconds?: number;
-    username?: string;
     code?: string;
     error?: string;
   }>({
@@ -453,9 +459,7 @@ export async function sendPasswordRecoveryCode(email: string): Promise<RecoveryS
     throw new Error(`发送重置验证码失败: ${msg}`);
   }
 
-  if (res.data?.username) {
-    setRecoveryUsername(res.data.username);
-  }
+  setRecoveryEmail(target);
   logDbg('[auth] ✅ 重置验证码邮件请求已受理:', res.data?.masked_email || '(未透露)');
   return {
     maskedEmail: res.data?.masked_email || '',
@@ -492,7 +496,7 @@ export async function resetPasswordWithCode(
       apikey: supabaseAnonKey,
       'OneDay-App-Id': projectUrlId,
     },
-    data: { token: trimmedToken, password: newPassword, username: pendingRecoveryUsername },
+    data: { token: trimmedToken, password: newPassword, email: pendingRecoveryEmail },
     timeout: RECOVERY_TIMEOUT_MS,
   });
 
@@ -501,7 +505,7 @@ export async function resetPasswordWithCode(
     console.error('[auth] 重置密码失败:', res.statusCode, msg);
     throw new Error(`重置密码失败: ${msg}`);
   }
-  pendingRecoveryUsername = '';
+  pendingRecoveryEmail = '';
   logDbg('[auth] ✅ 密码已重置，请用新密码登录');
 }
 

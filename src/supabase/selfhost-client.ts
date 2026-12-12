@@ -337,18 +337,40 @@ const selfhostAuth = {
     return { data: { user: res.data.user, session }, error: null };
   },
 
-  async signOut(_arg?: unknown) {
+  async signOut(arg?: { scope?: string }) {
+    // 先带 token 调服务端吊销当前 jti，再清本地——顺序反了请求不带
+    // Authorization，服务端无从吊销（旧实现即如此，登出不失效）。
+    // scope='local'（会话失效静默清理）不请求服务端。
+    if (arg?.scope !== 'local') {
+      await shFetch('/api/auth/logout').catch(() => {});
+    }
     clearToken();
     emitAuth('SIGNED_OUT', null);
-    shFetch('/api/auth/logout').catch(() => {});
     return { error: null };
   },
 
   async getSession() {
     const token = getSelfhostToken();
     if (!token) return { data: { session: null } };
+    // 本地先查 exp：已过期直接清残留，不发注定 401 的请求
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (payload.exp && payload.exp * 1000 < Date.now()) {
+        clearToken();
+        return { data: { session: null } };
+      }
+    } catch { /* 解析失败交给服务端判定 */ }
     const res = await shFetch('/api/auth/session', undefined, 'GET');
-    if (res.error || !res.data?.session) return { data: { session: null } };
+    if (res.error || !res.data?.session) {
+      // 服务端判定失效（过期/已吊销/版本不符，200+session:null）→ 清本地残留；
+      // 网络错误保留 token，恢复后仍可续用
+      if (!res.error || res.error.status === 401) clearToken();
+      return { data: { session: null } };
+    }
+    // session 续签返回新 token：落盘替换（旧 jti 不吊销，靠 exp 自然过期）
+    if (res.data.session.access_token) {
+      setToken(res.data.session.access_token, res.data.session.user?.id);
+    }
     return { data: { session: res.data.session } };
   },
 
@@ -360,6 +382,11 @@ const selfhostAuth = {
   async updateUser({ password, currentPassword }: { password: string; currentPassword?: string }) {
     const res = await shFetch('/api/auth/update-password', { password, currentPassword });
     if (res.error) return { data: null, error: res.error };
+    // 改密后服务端 bump token 版本并重签 session：换新 token，
+    // 否则本机旧 token 立即失效会被踢下线（其他设备旧 token 已失效，符合预期）
+    if (res.data?.session?.access_token) {
+      setToken(res.data.session.access_token, res.data.session.user?.id);
+    }
     return { data: { user: {} }, error: null };
   },
 

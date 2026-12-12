@@ -274,3 +274,31 @@ BEGIN
   RETURN false;
 END;
 $$;
+
+-- ----------------------------------------------------------------------------
+-- 认证安全表（2026-12-12）：跨实例限流计数 / token 版本 / logout 吊销 /
+-- 改邮箱待验证验证码。均不登记 schema-map，/api/db 不可达，仅 auth/edge 层直连。
+-- 存量库重跑本文件（CREATE IF NOT EXISTS）即可补建。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  hit_count  INTEGER NOT NULL DEFAULT 0,
+  reset_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_token_versions (
+  user_id    TEXT PRIMARY KEY,
+  version    INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti        TEXT PRIMARY KEY,
+  user_id    TEXT,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_change_codes (
+  user_id    TEXT PRIMARY KEY,
+  new_email  TEXT NOT NULL,
+  code_hash  TEXT NOT NULL,
+  sent_at    TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0
+);

@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
-import { corsOrigins } from './env.js';
+import { corsOrigins, env } from './env.js';
 import { authRouter } from './auth/router.js';
 import { dataRouter } from './data/routes.js';
 import { edgeRouter } from './edge/routes.js';
@@ -14,7 +14,12 @@ import { registerCoreRoutes } from './http/routes.js';
 async function build(): Promise<FastifyInstance> {
   // 头像 / 聊天图片经 base64 走 JSON 上传，体积约为原始文件的 1.33 倍。
   // Fastify 默认 bodyLimit 仅 1 MiB，会直接拒绝较大的图片上传。
-  const app = Fastify({ logger: false, bodyLimit: 12 * 1024 * 1024 });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 12 * 1024 * 1024,
+    // 见 env.ts TRUST_PROXY 说明：仅可信反代后开启
+    trustProxy: env.TRUST_PROXY,
+  });
 
   await app.register(cors, { origin: corsOrigins.includes('*') ? true : corsOrigins });
 

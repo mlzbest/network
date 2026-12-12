@@ -19,6 +19,13 @@ const schema = z
     JWT_SECRET: z.string().min(16, 'JWT_SECRET 至少 16 位'),
     JWT_EXPIRES_IN: z.string().default('30d'),
     PORT: z.coerce.number().default(4000),
+    // 仅当 backend 位于可信反代（仓库 Caddyfile，XFF 由 Caddy 覆写为 remote_host）
+    // 之后才设 true，此时 req.ip 取 X-Forwarded-For 首段做限流键。
+    // 直连公网时必须保持 false，否则客户端可伪造 XFF 绕过限流。
+    TRUST_PROXY: z.preprocess(
+      (v) => v === true || v === 'true' || v === '1',
+      z.boolean(),
+    ),
     CORS_ORIGINS: z.string().default('*'),
     STORAGE_DRIVER: z.enum(['local', 'r2']).default('local'),
     STORAGE_LOCAL_DIR: z.string().default('uploads'),

@@ -50,7 +50,8 @@ function isPlaceholderSuffix(email: string): boolean {
   return PLACEHOLDER_SUFFIXES.some((suffix) => email.endsWith(suffix));
 }
 
-// 限频窗口（实例级内存，重启即清零；作为「随手连点」的闸门足够，不是风控方案）
+// 限频：优先 DB 原子计数（auth_rate_limit_hit RPC，跨实例共享）；
+// migration 未跑/RPC 缺失时回落进程内 Map（重启清零），部署顺序安全。
 const RATE_WINDOW_MS = 60_000;
 const MAX_PER_IP = 5;
 const MAX_PER_ACCOUNT = 2;
@@ -103,6 +104,28 @@ async function recoveryCodeMatches(stored: string, code: string): Promise<boolea
   return stored.toLowerCase() === want.toLowerCase();
 }
 
+/** DB 限流（命中即记录）；RPC 不可用回落进程内 allow() */
+async function allowDb(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  bucket: Map<string, number[]>,
+  key: string,
+  max: number,
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin.rpc('auth_rate_limit_hit', {
+      p_key: key,
+      p_limit: max,
+      p_window_seconds: Math.round(RATE_WINDOW_MS / 1000),
+    });
+    if (error) throw error;
+    return data === true;
+  } catch (e) {
+    console.warn('[recovery] DB rate limit unavailable, fallback memory:', String((e as Error)?.message ?? e).slice(0, 120));
+    return allow(bucket, key, max);
+  }
+}
+
 /** 滑动窗口限频：命中则记录并返回 true */
 function allow(bucket: Map<string, number[]>, key: string, max: number): boolean {
   const now = Date.now();
@@ -120,6 +143,7 @@ interface MailOptions {
   to: string;
   from: string;
   code: string;
+  purpose?: 'recovery' | 'email-change';
 }
 
 const CRLF = '\r\n';
@@ -128,17 +152,22 @@ class SmtpError extends Error {}
 
 function buildMime(opts: MailOptions): string {
   const minutes = Math.round(TOKEN_TTL_MS / 60000);
-  const subject = '你的登录密码重置验证码';
+  const isEmailChange = opts.purpose === 'email-change';
+  const subject = isEmailChange ? '你的登录邮箱修改验证码' : '你的登录密码重置验证码';
+  const action = isEmailChange ? '把登录邮箱修改为本邮箱' : '重置查看网络的登录密码';
+  const page = isEmailChange ? '「修改登录邮箱」' : '「重置密码」';
   const boundary = `meoo-${crypto.randomUUID()}`;
   const plain = [
-    '你正在重置查看网络的登录密码。',
+    `你正在${action}。`,
     '',
-    `本次验证码：${opts.code}，请在应用内的「重置密码」页面输入这 ${opts.code.length} 位数字，${minutes} 分钟内有效。`,
+    `本次验证码：${opts.code}，请在应用内的${page}页面输入这 ${opts.code.length} 位数字，${minutes} 分钟内有效。`,
+    '如果不是你本人操作，请忽略本邮件。',
   ].join('\n');
   const html = [
     '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;color:#1f2937;line-height:1.7">',
-    '<p>你正在重置查看网络的登录密码。</p>',
-    `<p>本次验证码：<b style="font-size:20px;letter-spacing:3px">${opts.code}</b>，请在应用内的「重置密码」页面输入这 ${opts.code.length} 位数字，<b>${minutes} 分钟内有效</b>。</p>`,
+    `<p>你正在${action}。</p>`,
+    `<p>本次验证码：<b style="font-size:20px;letter-spacing:3px">${opts.code}</b>，请在应用内的${page}页面输入这 ${opts.code.length} 位数字，<b>${minutes} 分钟内有效</b>。</p>`,
+    '<p>如果不是你本人操作，请忽略本邮件。</p>',
     '</div>',
   ].join('');
   return [
@@ -431,11 +460,14 @@ export async function handlePasswordRecovery(
   requestId: string,
 ): Promise<RecoveryResult> {
   // 统一成功响应：不区分「邮箱没有对应账号」「已发送」，避免枚举账号
-  const genericOk = (): RecoveryResult => ({
+  // 防枚举：账号存在与否响应字段集一致（masked 由输入推导、恒带有效期、不回 username）
+  const genericOk = (emailForMask = ''): RecoveryResult => ({
     status: 200,
     body: {
       ok: true,
       sent: true,
+      masked_email: emailForMask ? maskEmail(emailForMask) : '',
+      expires_in_seconds: TOKEN_TTL_MS / 1000,
       hint: '如果该邮箱已绑定账号，重置验证码邮件已经发出，请查收（含垃圾邮件箱）',
     },
   });
@@ -450,7 +482,9 @@ export async function handlePasswordRecovery(
   const inputUsername = typeof body.username === 'string' ? body.username.trim() : '';
   const inputToken = typeof body.token === 'string' ? body.token.trim() : '';
   const newPassword = typeof body.password === 'string' ? body.password : '';
-  const ip = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown')
+  // IP 优先平台注入头（cf-connecting-ip 由边缘覆写不可伪造），XFF 仅最后回落
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip')
+    || req.headers.get('x-forwarded-for') || 'unknown')
     .split(',')[0]
     .trim();
 
@@ -460,19 +494,18 @@ export async function handlePasswordRecovery(
     `[recovery] request ${requestId} action=${isVerify ? 'verify' : 'send'} hasEmail=${Boolean(inputEmail)} hasToken=${isVerify}`,
   );
 
-  if (!allow(ipHits, ip, MAX_PER_IP)) {
-    console.warn(`[recovery] ip rate limited ${requestId}`);
-    return { status: 429, body: { error: '操作过于频繁，请稍后再试' } };
-  }
-
   const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  if (!(await allowDb(supabaseAdmin, ipHits, `recovery-ip:${ip}`, MAX_PER_IP))) {
+    console.warn(`[recovery] ip rate limited ${requestId}`);
+    return { status: 429, body: { error: '操作过于频繁，请稍后再试' } };
+  }
+
   // ------------------------------------------------------------------
   // 通道 B：校验令牌并改写密码
-  // 本通道**故意不做防枚举**：必须能区分「账号不存在」与「验证码错误」，
-  // 否则用户输错验证码时会以为邮箱写错了，对着一个不存在的账号反复重试。
+  // 防枚举：账号不存在与验证码错误同响应（此前 404 区分可枚举用户名）
   // ------------------------------------------------------------------
   if (isVerify) {
     if (!/^\d{4,10}$/.test(inputToken)) {
@@ -484,27 +517,31 @@ export async function handlePasswordRecovery(
     if (newPassword.length > 72) {
       return { status: 400, body: { error: '新密码过长（最多 72 个字符）' } };
     }
-    if (!inputUsername || !USERNAME_RE.test(inputUsername)) {
+    // 新前端按邮箱定位（发码不再回 username）；旧前端 username 兼容
+    const byEmail = Boolean(inputEmail && EMAIL_RE.test(inputEmail));
+    if (!byEmail && (!inputUsername || !USERNAME_RE.test(inputUsername))) {
       return { status: 400, body: { error: '会话信息已失效，请重新获取验证码' } };
     }
 
-    // 令牌只按 user_id 存储、不带邮箱信息，因此先用 username 反查出 uid，再比哈希。
     const { data: profRow, error: profErr } = await supabaseAdmin
       .from('profiles')
       .select('id')
-      .eq('username', inputUsername)
+      .eq(byEmail ? 'email' : 'username', byEmail ? inputEmail : inputUsername)
       .maybeSingle();
     if (profErr) {
       console.error(`[recovery] profiles lookup failed ${requestId}: ${String(profErr.message)}`);
       return { status: 502, body: { error: '暂时无法处理请求，请稍后再试' } };
     }
     if (!profRow?.id) {
-      return { status: 404, body: { error: '该账号不存在，请检查注册邮箱后重试' } };
+      return { status: 400, body: { error: '验证码不正确，请核对邮件后重试' } };
     }
     const verifyUid = String(profRow.id);
 
-    if (!allow(verifyHits, verifyUid, MAX_VERIFY_PER_ACCOUNT)) {
+    if (!(await allowDb(supabaseAdmin, verifyHits, `recovery-verify-acct:${verifyUid}`, MAX_VERIFY_PER_ACCOUNT))) {
       console.warn(`[recovery] verify rate limited ${requestId} uid=${verifyUid.slice(0, 8)}`);
+      // 超限作废当前验证码，TTL 内不能继续猜
+      await supabaseAdmin.from('profiles')
+        .update({ recovery_token_hash: null, recovery_sent_at: null }).eq('id', verifyUid);
       return { status: 429, body: { error: '验证码尝试次数过多，请重新获取验证码' } };
     }
 
@@ -585,11 +622,12 @@ export async function handlePasswordRecovery(
   if (!account) {
     // 邮箱没有对应账号也返回成功，防枚举
     console.info(`[recovery] no account for email ${requestId}, respond generically`);
-    return genericOk();
+    return genericOk(inputEmail);
   }
-  if (!allow(accountHits, account.uid, MAX_PER_ACCOUNT)) {
+  if (!(await allowDb(supabaseAdmin, accountHits, `recovery-send-acct:${account.uid}`, MAX_PER_ACCOUNT))) {
+    // 账号维度超限静默丢弃，避免 429 成为枚举信号
     console.warn(`[recovery] account rate limited ${requestId}`);
-    return { status: 429, body: { error: '该账号请求过于频繁，请一分钟后再试' } };
+    return genericOk(inputEmail);
   }
   const uid = account.uid;
   const email = account.email;
@@ -626,13 +664,8 @@ export async function handlePasswordRecovery(
     if (!canUseExternal) {
       console.error(`[recovery] builtin unavailable, no external config ${requestId}: ${builtinMsg}`);
       await rollbackRecoveryHash(supabaseAdmin, uid, tokenHash, requestId);
-      return {
-        status: 503,
-        body: {
-          code: 'RESET_CONFIG_MISSING',
-          error: '重置密码邮件发送通道尚未就绪，请联系应用管理员补齐发信配置',
-        },
-      };
+      // 发信配置缺失只对存在账号可见，返回 503 会枚举；统一通用响应，细节进日志
+      return genericOk(inputEmail);
     }
     console.warn(`[recovery] builtin failed, trying external ${requestId}: ${builtinMsg}`);
     const portRaw = Number(Deno.env.get('RECOVERY_SMTP_PORT') || 587);
@@ -654,16 +687,31 @@ export async function handlePasswordRecovery(
   }
 
   console.info(`[recovery] success ${requestId} via=${sentBy} masked=${maskEmail(email)}`);
-  // 把 username 一并带回：verify 步骤要靠它定位令牌归属（令牌只按 user_id 存储），
-  // 用户无需再手输一遍账号名。username 本身不是秘密——登录页就用它做凭据之一。
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      sent: true,
-      masked_email: maskEmail(email),
-      expires_in_seconds: TOKEN_TTL_MS / 1000,
-      username: account.username,
-    },
-  };
+  return genericOk(inputEmail);
 }
+
+/** 改邮箱两步验证复用：发验证码到新邮箱（内置 SMTP 优先，外部兜底） */
+export async function sendEmailChangeCode(to: string, code: string): Promise<void> {
+  const externalHost = Deno.env.get('RECOVERY_SMTP_HOST');
+  const externalUser = Deno.env.get('RECOVERY_SMTP_USER');
+  const externalPass = Deno.env.get('RECOVERY_SMTP_PASS');
+  const externalFrom = Deno.env.get('RECOVERY_MAIL_FROM') || externalUser;
+  try {
+    await sendViaBuiltin({ to, from: externalFrom || to, code, purpose: 'email-change' });
+  } catch (builtinErr) {
+    if (!(externalHost && externalUser && externalPass && externalFrom)) throw builtinErr;
+    const portRaw = Number(Deno.env.get('RECOVERY_SMTP_PORT') || 587);
+    await sendViaExternal({
+      to,
+      from: externalFrom,
+      code,
+      purpose: 'email-change',
+      host: externalHost,
+      port: Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 587,
+      user: externalUser,
+      pass: externalPass,
+    });
+  }
+}
+
+export { randomRecoveryCode, recoveryCodeHash, recoveryCodeMatches, maskEmail, allowDb, TOKEN_TTL_MS };

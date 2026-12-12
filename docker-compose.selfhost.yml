@@ -52,6 +52,8 @@ services:
       TZ: Asia/Shanghai
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:4000}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      # backend 只绑回环、公网经 Caddy（XFF 由 Caddy 覆写），可信代理后取真实 IP 做限流键
+      TRUST_PROXY: "true"
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_LOCAL_DIR: uploads
       # Cloudflare R2（仅 STORAGE_DRIVER=r2 时生效）

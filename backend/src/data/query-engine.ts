@@ -179,7 +179,7 @@ function stripSensitive(table: string, rows: any[], uid: string): any[] {
  */
 const UPDATE_WRITABLE: Record<string, Set<string>> = {
   profiles: new Set([
-    'nickname', 'avatar_url', 'email', 'hide_presence',
+    'nickname', 'avatar_url', 'hide_presence',
     'last_login_at', 'last_logout_at', 'last_seen_boundary_at', 'last_active_at',
     'presence_state', 'presence_at', 'last_lat', 'last_lng', 'last_location_at',
   ]),

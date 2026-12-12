@@ -211,9 +211,9 @@ class MiniApp {
       body,
       params,
       query,
-      ip:
-        (headers['cf-connecting-ip'] || headers['x-forwarded-for'] || '').split(',')[0].trim() ||
-        '127.0.0.1',
+      // 只信 Cloudflare 注入的 cf-connecting-ip（边缘覆写，客户端伪造不了）；
+      // x-forwarded-for 可由客户端任意伪造，不再回落它做限流键。
+      ip: (headers['cf-connecting-ip'] || '').split(',')[0].trim() || '127.0.0.1',
       user: undefined as unknown,
     };
 

@@ -78,10 +78,10 @@ export async function fetchProfileByUsername(username: string): Promise<Profile 
   }
 }
 
-/** 更新自己的资料（昵称、头像、登录邮箱、在线状态可见性） */
+/** 更新自己的资料（昵称、头像、在线状态可见性；邮箱走 auth.updateEmail 两步验证，客户端无写权限） */
 export async function updateProfile(
   id: string,
-  input: { nickname?: string; avatar_url?: string; email?: string | null; hide_presence?: boolean },
+  input: { nickname?: string; avatar_url?: string; hide_presence?: boolean },
 ): Promise<Profile> {
   const { data, error } = await supabase
     .from('profiles')

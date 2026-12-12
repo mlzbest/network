@@ -11,6 +11,8 @@ export interface MailOptions {
   from: string;
   code: string;
   ttlMinutes: number;
+  /** recovery=找回密码（默认）；email-change=改邮箱验证新邮箱 */
+  purpose?: 'recovery' | 'email-change';
 }
 
 export interface MailContent {
@@ -20,16 +22,21 @@ export interface MailContent {
 }
 
 export function buildMailContent(opts: MailOptions): MailContent {
-  const subject = '你的登录密码重置验证码';
+  const isEmailChange = opts.purpose === 'email-change';
+  const subject = isEmailChange ? '你的登录邮箱修改验证码' : '你的登录密码重置验证码';
+  const action = isEmailChange ? '把登录邮箱修改为本邮箱' : '重置「检测网络」的登录密码';
+  const page = isEmailChange ? '「修改登录邮箱」' : '「重置密码」';
   const text = [
-    '你正在重置「检测网络」的登录密码。',
+    `你正在${action}。`,
     '',
-    `本次验证码：${opts.code}，请在应用内的「重置密码」页面输入这 ${opts.code.length} 位数字，${opts.ttlMinutes} 分钟内有效。`,
+    `本次验证码：${opts.code}，请在应用内的${page}页面输入这 ${opts.code.length} 位数字，${opts.ttlMinutes} 分钟内有效。`,
+    '如果不是你本人操作，请忽略本邮件。',
   ].join('\n');
   const html = [
     '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;color:#1f2937;line-height:1.7">',
-    '<p>你正在重置「检测网络」的登录密码。</p>',
-    `<p>本次验证码：<b style="font-size:20px;letter-spacing:3px">${opts.code}</b>，请在应用内的「重置密码」页面输入这 ${opts.code.length} 位数字，<b>${opts.ttlMinutes} 分钟内有效</b>。</p>`,
+    `<p>你正在${action}。</p>`,
+    `<p>本次验证码：<b style="font-size:20px;letter-spacing:3px">${opts.code}</b>，请在应用内的${page}页面输入这 ${opts.code.length} 位数字，<b>${opts.ttlMinutes} 分钟内有效</b>。</p>`,
+    '<p>如果不是你本人操作，请忽略本邮件。</p>',
     '</div>',
   ].join('');
   return { subject, text, html };

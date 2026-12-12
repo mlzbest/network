@@ -5,6 +5,8 @@ import { env } from '../env.js';
 import { requireAuth, parseAuth } from '../auth/guard.js';
 import { hashPassword } from '../auth/password.js';
 import { signToken } from '../auth/jwt.js';
+import { hitRateLimit } from '../auth/rate-limit-db.js';
+import { bumpTokenVersion, currentTokenVersion } from '../auth/token-version.js';
 import { getMailConfig, sendRecoveryCode } from './mail.js';
 import { recoveryCodeHash, recoveryCodeMatches } from './recovery-code.js';
 
@@ -36,26 +38,11 @@ function maskEmail(email: string): string {
   return `${local.slice(0, 1)}${'*'.repeat(Math.max(local.length - 1, 3))}${email.slice(at)}`;
 }
 
-// 限频（实例级内存，重启清零；与原 Edge Function 同口径）
+// 限频：DB 计数跨 isolate/多容器共享（auth_rate_limits），不再是进程内 Map。
 const RATE_WINDOW_MS = 60_000;
 const MAX_PER_IP = 5;
 const MAX_PER_ACCOUNT = 2;
 const MAX_VERIFY_PER_ACCOUNT = 8;
-const ipHits = new Map<string, number[]>();
-const accountHits = new Map<string, number[]>();
-const verifyHits = new Map<string, number[]>();
-
-function allow(bucket: Map<string, number[]>, key: string, max: number): boolean {
-  const now = Date.now();
-  const list = (bucket.get(key) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (list.length >= max) {
-    bucket.set(key, list);
-    return false;
-  }
-  list.push(now);
-  bucket.set(key, list);
-  return true;
-}
 
 interface ProfileRow {
   id: string;
@@ -70,11 +57,15 @@ async function recoverySend(
   inputEmail: string,
   ip: string,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
+  // 防枚举：无论账号是否存在，响应字段集完全一致（masked_email 由输入邮箱
+  // 本地推导、恒带 expires_in_seconds、不再回 username）。
   const genericOk = () => ({
     status: 200,
     body: {
       ok: true,
       sent: true,
+      masked_email: maskEmail(inputEmail),
+      expires_in_seconds: TOKEN_TTL_MS / 1000,
       hint: '如果该邮箱已绑定账号，重置验证码邮件已经发出，请查收（含垃圾邮件箱）',
     },
   });
@@ -91,25 +82,10 @@ async function recoverySend(
       },
     };
   }
-  if (!allow(ipHits, ip, MAX_PER_IP)) {
+  if (!(await hitRateLimit(`recovery-send-ip:${ip}`, MAX_PER_IP, RATE_WINDOW_MS))) {
     return { status: 429, body: { error: '操作过于频繁，请稍后再试' } };
   }
-
-  const { rows } = await query<ProfileRow>(
-    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE email = ? LIMIT 1',
-    [inputEmail],
-  );
-  const account = rows[0];
-  if (!account) {
-    return genericOk(); // 防枚举：不存在也报成功
-  }
-  if (!allow(accountHits, account.id, MAX_PER_ACCOUNT)) {
-    return { status: 429, body: { error: '该账号请求过于频繁，请一分钟后再试' } };
-  }
-
-  // 先确认发信通道可用，再写验证码哈希。
-  // 旧实现顺序相反：配置缺失 / 发信失败时，库里已经留下一个用户永远收不到的
-  // 验证码哈希，还会作废上一次仍有效的验证码，并白白消耗本账号的限频额度。
+  // 发信配置检查放在查账号之前：配置缺失对所有邮箱一致 503，不构成枚举信号
   const mailCfg = getMailConfig();
   if (!mailCfg) {
     return {
@@ -119,6 +95,21 @@ async function recoverySend(
         error: '重置密码邮件发送通道尚未就绪，请联系应用管理员补齐发信配置',
       },
     };
+  }
+
+  const { rows } = await query<ProfileRow>(
+    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE email = ? LIMIT 1',
+    [inputEmail],
+  );
+  const account = rows[0];
+  if (!account) {
+    // 不存在也做等量哈希计算拉平时延，响应与成功完全一致
+    recoveryCodeHash(String(randomInt(0, 1_000_000)).padStart(6, '0'));
+    return genericOk();
+  }
+  if (!(await hitRateLimit(`recovery-send-acct:${account.id}`, MAX_PER_ACCOUNT, RATE_WINDOW_MS))) {
+    // 账号维度超限静默丢弃（仍回通用成功），避免 429 本身成为枚举信号
+    return genericOk();
   }
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
@@ -142,27 +133,21 @@ async function recoverySend(
     } catch (rollbackErr: any) {
       console.error('[recovery] rollback failed:', rollbackErr?.message ?? String(rollbackErr));
     }
+    // 发信失败只对存在账号发生，返回 502 会枚举；统一通用成功，失败细节进日志
     console.error(`[recovery] ${sent.driver} send failed:`, sent.message);
-    return { status: 502, body: { error: '邮件发送失败，请稍后重试或联系管理员' } };
+    return genericOk();
   }
 
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      sent: true,
-      masked_email: maskEmail(inputEmail),
-      expires_in_seconds: TOKEN_TTL_MS / 1000,
-      username: String(account.username ?? '').trim(),
-    },
-  };
+  return genericOk();
 }
 
 // ─── 找回密码：校验验证码并改密 ──────────────────────────────────────────────
 async function recoveryVerify(
   inputToken: string,
   inputUsername: string,
+  inputEmail: string,
   newPassword: string,
+  ip: string,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (!/^\d{4,10}$/.test(inputToken)) {
     return { status: 400, body: { error: '验证码格式不正确，请输入邮件中的数字验证码' } };
@@ -173,19 +158,35 @@ async function recoveryVerify(
   if (newPassword.length > 72) {
     return { status: 400, body: { error: '新密码过长（最多 72 个字符）' } };
   }
-  if (!inputUsername || !USERNAME_RE.test(inputUsername)) {
+  // 新前端按邮箱定位（发码响应不再泄露 username）；旧前端仍可传 username 兼容
+  const byEmail = Boolean(inputEmail && EMAIL_RE.test(inputEmail));
+  if (!byEmail && (!inputUsername || !USERNAME_RE.test(inputUsername))) {
     return { status: 400, body: { error: '会话信息已失效，请重新获取验证码' } };
   }
+  if (!(await hitRateLimit(`recovery-verify-ip:${ip}`, MAX_PER_IP * 2, RATE_WINDOW_MS))) {
+    return { status: 429, body: { error: '操作过于频繁，请稍后再试' } };
+  }
 
-  const { rows } = await query<ProfileRow>(
-    'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE username = ? LIMIT 1',
-    [inputUsername],
-  );
+  const { rows } = byEmail
+    ? await query<ProfileRow>(
+        'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE email = ? LIMIT 1',
+        [inputEmail],
+      )
+    : await query<ProfileRow>(
+        'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE username = ? LIMIT 1',
+        [inputUsername],
+      );
   const prof = rows[0];
   if (!prof) {
-    return { status: 404, body: { error: '该账号不存在，请检查注册邮箱后重试' } };
+    // 与验证码错误同响应，防用户名/邮箱枚举
+    return { status: 400, body: { error: '验证码不正确，请核对邮件后重试' } };
   }
-  if (!allow(verifyHits, prof.id, MAX_VERIFY_PER_ACCOUNT)) {
+  if (!(await hitRateLimit(`recovery-verify-acct:${prof.id}`, MAX_VERIFY_PER_ACCOUNT, RATE_WINDOW_MS))) {
+    // 尝试超限直接作废当前验证码，TTL 内不能继续猜
+    await query(
+      'UPDATE profiles SET recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = ?',
+      [prof.id],
+    ).catch(() => {});
     return { status: 429, body: { error: '验证码尝试次数过多，请重新获取验证码' } };
   }
 
@@ -213,13 +214,21 @@ async function recoveryVerify(
     'UPDATE profiles SET password_hash = ?, recovery_token_hash = NULL, recovery_sent_at = NULL WHERE id = ?',
     [hash, prof.id],
   );
+  // 找回重置后旧 token 全部失效（防被盗会话在改密后继续可用）
+  await bumpTokenVersion(prof.id).catch((e: any) =>
+    console.warn('[recovery] bump token version failed:', e?.message ?? String(e)),
+  );
   return { status: 200, body: { ok: true, reset: true } };
 }
 
-// ─── 修改登录邮箱（Bearer）────────────────────────────────────────────────────
+// ─── 修改登录邮箱（Bearer，两步：发码到新邮箱 → 验证码确认）──────────────────
+// 此前填什么改什么、不验证新邮箱归属，可抢占他人邮箱污染找回定位。
+// 待验证状态存 email_change_codes（独立表，不与找回码共用字段）。
 async function updateEmail(
   uid: string,
   newEmail: string,
+  emailCode: string,
+  ip: string,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (!newEmail) return { status: 400, body: { error: '请输入新的邮箱地址' } };
   if (newEmail.length > 254) return { status: 400, body: { error: '邮箱地址过长（最多 254 个字符）' } };
@@ -235,13 +244,75 @@ async function updateEmail(
   if (newEmail === current) {
     return { status: 400, body: { error: '新邮箱与当前邮箱相同，无需修改' } };
   }
-
-  const taken = await query('SELECT id FROM profiles WHERE email = ? AND id <> ?', [newEmail, uid]);
-  if (taken.rowCount && taken.rowCount > 0) {
+  const taken = await query('SELECT id FROM profiles WHERE lower(email) = ? AND id <> ?', [newEmail, uid]);
+  if (taken.rows.length > 0) {
     return { status: 409, body: { error: '该邮箱已被其他账号使用，请换一个邮箱' } };
   }
 
+  // 第一步：无验证码 → 发码到新邮箱
+  if (!emailCode) {
+    if (!(await hitRateLimit(`email-change-send:${uid}`, MAX_PER_ACCOUNT, RATE_WINDOW_MS))
+      || !(await hitRateLimit(`email-change-send-ip:${ip}`, MAX_PER_IP, RATE_WINDOW_MS))) {
+      return { status: 429, body: { error: '操作过于频繁，请一分钟后再试' } };
+    }
+    const mailCfg = getMailConfig();
+    if (!mailCfg) {
+      return {
+        status: 503,
+        body: { code: 'RESET_CONFIG_MISSING', error: '邮件发送通道尚未就绪，请联系应用管理员补齐发信配置' },
+      };
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const codeHash = recoveryCodeHash(code);
+    await query(
+      `INSERT INTO email_change_codes (user_id, new_email, code_hash, sent_at, attempts)
+       VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0)
+       ON CONFLICT (user_id) DO UPDATE SET
+         new_email = excluded.new_email, code_hash = excluded.code_hash,
+         sent_at = excluded.sent_at, attempts = 0`,
+      [uid, newEmail, codeHash],
+    );
+    const sent = await sendRecoveryCode(
+      { to: newEmail, from: mailCfg.from, code, ttlMinutes: Math.round(TOKEN_TTL_MS / 60000), purpose: 'email-change' },
+      mailCfg,
+    );
+    if (!sent.ok) {
+      await query('DELETE FROM email_change_codes WHERE user_id = ? AND code_hash = ?', [uid, codeHash]).catch(() => {});
+      console.error(`[email-change] ${sent.driver} send failed:`, sent.message);
+      return { status: 502, body: { error: '邮件发送失败，请稍后重试或联系管理员' } };
+    }
+    return {
+      status: 200,
+      body: { ok: true, pending: true, masked_email: maskEmail(newEmail), expires_in_seconds: TOKEN_TTL_MS / 1000 },
+    };
+  }
+
+  // 第二步：验证码确认
+  if (!/^\d{4,10}$/.test(emailCode)) {
+    return { status: 400, body: { error: '验证码格式不正确，请输入邮件中的数字验证码' } };
+  }
+  const pending = await query<{ new_email: string; code_hash: string; sent_at: string; attempts: number }>(
+    'SELECT new_email, code_hash, sent_at, attempts FROM email_change_codes WHERE user_id = ? LIMIT 1',
+    [uid],
+  );
+  const row = pending.rows[0];
+  if (!row || row.new_email !== newEmail) {
+    return { status: 400, body: { error: '请先获取验证码，或确认新邮箱与发码时一致' } };
+  }
+  if (Number(row.attempts) >= MAX_VERIFY_PER_ACCOUNT) {
+    await query('DELETE FROM email_change_codes WHERE user_id = ?', [uid]).catch(() => {});
+    return { status: 429, body: { error: '验证码尝试次数过多，请重新获取验证码' } };
+  }
+  await query('UPDATE email_change_codes SET attempts = attempts + 1 WHERE user_id = ?', [uid]);
+  const sentAt = new Date(row.sent_at).getTime();
+  if (!sentAt || Date.now() - sentAt > TOKEN_TTL_MS) {
+    return { status: 400, body: { error: '验证码已过期，请重新获取' } };
+  }
+  if (!recoveryCodeMatches(row.code_hash, emailCode)) {
+    return { status: 400, body: { error: '验证码不正确，请核对邮件后重试' } };
+  }
   await query('UPDATE profiles SET email = ? WHERE id = ?', [newEmail, uid]);
+  await query('DELETE FROM email_change_codes WHERE user_id = ?', [uid]).catch(() => {});
   return { status: 200, body: { ok: true, email: newEmail, placeholder_email: null } };
 }
 
@@ -256,31 +327,33 @@ export async function edgeRouter(app: FastifyInstance) {
         username?: unknown;
         token?: unknown;
         password?: unknown;
+        email_code?: unknown;
       };
       const inputEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const inputUsername = typeof body.username === 'string' ? body.username.trim() : '';
       const inputToken = typeof body.token === 'string' ? body.token.trim() : '';
       const newPassword = typeof body.password === 'string' ? body.password : '';
 
-      const bearer = parseAuth(req);
+      const bearer = await parseAuth(req);
+      const emailCode = typeof body.email_code === 'string' ? body.email_code.trim() : '';
       const isRecoveryVerify = inputToken !== '';
       const isRecoverySend = inputEmail !== '' && !bearer;
 
+      // IP 只取 req.ip：Workers 由 cf-connecting-ip 注入，Node 由 trustProxy
+      // 配置决定是否信 XFF（见 env.ts TRUST_PROXY），不再无条件读伪造头。
+      const ip = req.ip || 'unknown';
       if (isRecoveryVerify) {
-        const result = await recoveryVerify(inputToken, inputUsername, newPassword);
+        const result = await recoveryVerify(inputToken, inputUsername, inputEmail, newPassword, ip);
         return reply.code(result.status).send(result.body);
       }
       if (isRecoverySend) {
-        const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
-          .split(',')[0]
-          .trim();
         const result = await recoverySend(inputEmail, ip);
         return reply.code(result.status).send(result.body);
       }
 
       const user = await requireAuth(req, reply);
       if (!user) return;
-      const result = await updateEmail(user.uid, inputEmail);
+      const result = await updateEmail(user.uid, inputEmail, emailCode, ip);
       console.info(
         `[set-account-email] ${requestId} uid=${user.uid.slice(0, 8)} status=${result.status}`,
       );
@@ -304,6 +377,9 @@ export async function edgeRouter(app: FastifyInstance) {
         });
       }
 
+      if (!(await hitRateLimit(`wx-login-ip:${req.ip || 'unknown'}`, 30, RATE_WINDOW_MS))) {
+        return reply.code(429).send({ error: '操作过于频繁，请稍后再试' });
+      }
       const { code } = (req.body ?? {}) as { code?: string };
       if (!code || typeof code !== 'string') {
         return reply.code(400).send({ error: '缺少 wx.login 返回的 code 参数' });
@@ -361,7 +437,7 @@ export async function edgeRouter(app: FastifyInstance) {
       }
 
       // 3) 直接签发会话（自建后端无 magiclink/verifyOtp 环节）
-      const token = signToken(profile.id, profile.username ?? profile.email ?? profile.id);
+      const token = signToken(profile.id, profile.username ?? profile.email ?? profile.id, undefined, await currentTokenVersion(profile.id));
       console.info(
         `[wx-mp-login] success ${requestId} uid=${profile.id.slice(0, 8)} created=${!rows[0]} durationMs=ok`,
       );

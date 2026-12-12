@@ -23,6 +23,8 @@ const { ownershipWhere, isConversationParticipant, classifyMessageUpdate, DELETE
 const { isRateLimited, recordAttempt, clearAttempts } = await import('../src/auth/rate-limit.js');
 const { recoveryCodeHash, recoveryCodeMatches } = await import('../src/edge/recovery-code.js');
 const { signMedia, verifyMediaSignature, isKnownMediaBucket } = await import('../src/storage/signing.js');
+const { signToken, verifyToken } = await import('../src/auth/jwt.js');
+const { buildMailContent } = await import('../src/edge/mail-content.js');
 
 let passed = 0;
 let failed = 0;
@@ -206,6 +208,27 @@ await check('过期 → expired；畸形 exp/sig → invalid', () => {
 await check('已知桶白名单', () => {
   assert.equal(isKnownMediaBucket('chat-media'), true);
   assert.equal(isKnownMediaBucket('no-such-bucket'), false);
+});
+
+console.log('JWT token 版本 / jti（吊销基础）');
+await check('新 token 带 tv 与唯一 jti', () => {
+  const a = verifyToken(signToken('u1', 'alice', undefined, 3));
+  const b = verifyToken(signToken('u1', 'alice', undefined, 3));
+  assert.equal(a?.tv, 3);
+  assert.ok(a?.jti && b?.jti && a.jti !== b.jti);
+});
+await check('篡改 token 校验失败', () => {
+  const t = signToken('u1', 'alice');
+  assert.equal(verifyToken(`${t}x`), null);
+});
+
+console.log('验证码邮件内容（找回 / 改邮箱）');
+await check('改邮箱邮件主题与正文区分用途', () => {
+  const c = buildMailContent({ to: 'a@b.com', from: 'x@y.com', code: '123456', ttlMinutes: 10, purpose: 'email-change' });
+  assert.ok(c.subject.includes('邮箱'));
+  assert.ok(c.text.includes('123456'));
+  const r = buildMailContent({ to: 'a@b.com', from: 'x@y.com', code: '123456', ttlMinutes: 10 });
+  assert.ok(r.subject.includes('密码'));
 });
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);

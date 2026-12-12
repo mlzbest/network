@@ -687,11 +687,11 @@ section('媒体签名 URL 与用户名服务端登录');
     values: { email: `alice-${RUN}@example.com` },
     filters: [{ t: 'eq', c: 'id', v: users.alice.id }],
   });
-  check('本人更新 profiles.email → 成功', !upd.body?.error, upd.body);
+  check('客户端直写 profiles.email 被拒（改邮箱走两步验证）', !!upd.body?.error, upd.body);
   const relogin = await api('POST', '/api/auth/username-login', {
     body: { username: users.alice.username, password: 'pass1234' },
   });
-  check('改真实邮箱后 username-login → 200', relogin.status === 200, relogin.body);
+  check('username-login 仍 → 200', relogin.status === 200, relogin.body);
 
   // 他人资料不含 email（selfhost 数据层剔除，与 legacy 列权限收回同口径）
   const peer = await db(users.bob.token, {
@@ -700,6 +700,90 @@ section('媒体签名 URL 与用户名服务端登录');
   });
   const peerRow = peer.body?.data?.[0];
   check('他人 profiles 行不含 email', !!peerRow && !('email' in peerRow), peer.body);
+}
+
+
+// ────────────────────────────────────────────────────────────────────────────
+section('认证加固（token 吊销 / 防枚举 / 注册混淆 / 改邮箱两步）');
+{
+  // 注册混淆：抢占他人占位邮箱、大小写撞车、邮箱形态 username
+  const steal = await api('POST', '/api/auth/register', {
+    body: { username: `steal_${RUN}`, password: 'pass1234', email: `${users.alice.username}@meoo.local` },
+  });
+  check('注册抢占他人占位邮箱 → 400/409', [400, 409].includes(steal.status), steal.body);
+  const caseDup = await api('POST', '/api/auth/register', {
+    body: { username: users.alice.username.toUpperCase(), password: 'pass1234' },
+  });
+  check('username 大小写撞车 → 409', caseDup.status === 409, caseDup.body);
+  const emailName = await api('POST', '/api/auth/register', {
+    body: { username: `a@${RUN}.com`, password: 'pass1234' },
+  });
+  check('username 像邮箱 → 400', emailName.status === 400, emailName.body);
+
+  // 找回发码防枚举：存在/不存在响应同状态同字段集（无邮件配置时同为 503）
+  const sendExist = await api('POST', '/functions/v1/set-account-email', {
+    body: { email: `alice-${RUN}@example.com` },
+  });
+  const sendGhost = await api('POST', '/functions/v1/set-account-email', {
+    body: { email: `ghost-${RUN}@example.com` },
+  });
+  check(
+    '找回发码存在/不存在同响应（防枚举）',
+    sendExist.status === sendGhost.status
+      && JSON.stringify(Object.keys(sendExist.body ?? {}).sort())
+        === JSON.stringify(Object.keys(sendGhost.body ?? {}).sort())
+      && !('username' in (sendExist.body ?? {})),
+    { exist: sendExist.body, ghost: sendGhost.body },
+  );
+  // 找回校验不存在账号与错码同响应
+  const verifyGhost = await api('POST', '/functions/v1/set-account-email', {
+    body: { token: '123456', password: 'newpass123', email: `ghost-${RUN}@example.com` },
+  });
+  check('找回校验不存在账号 → 400 同错码文案', verifyGhost.status === 400, verifyGhost.body);
+
+  // 改邮箱两步：无验证码只发码不生效；有邮件 mock 时走完确认
+  const newEmail = `bob-${RUN}@example.com`;
+  const step1 = await api('POST', '/functions/v1/set-account-email', {
+    token: users.bob.token, body: { email: newEmail },
+  });
+  if (process.env.SMOKE_MAIL_MOCK) {
+    check('改邮箱第一步 → pending 发码', step1.status === 200 && step1.body?.pending === true, step1.body);
+    const mock = await (await fetch(`${process.env.SMOKE_MAIL_MOCK}/last?to=${encodeURIComponent(newEmail)}`)).json();
+    const wrongCode = await api('POST', '/functions/v1/set-account-email', {
+      token: users.bob.token, body: { email: newEmail, email_code: '000000' === mock.code ? '111111' : '000000' },
+    });
+    check('改邮箱错验证码 → 400', wrongCode.status === 400, wrongCode.body);
+    const step2 = await api('POST', '/functions/v1/set-account-email', {
+      token: users.bob.token, body: { email: newEmail, email_code: mock.code },
+    });
+    check('改邮箱验证码确认 → 生效', step2.status === 200 && step2.body?.email === newEmail, step2.body);
+  } else {
+    check('改邮箱第一步 → pending 或邮件未配置 503', step1.body?.pending === true || step1.status === 503, step1.body);
+  }
+
+  // logout 吊销当前 token
+  const login2 = await api('POST', '/api/auth/username-login', {
+    body: { username: users.bob.username, password: 'pass1234' },
+  });
+  const token2 = login2.body?.data?.session?.access_token;
+  await api('POST', '/api/auth/logout', { token: token2 });
+  const afterLogout = await api('GET', '/api/auth/session', { token: token2 });
+  check('logout 后当前 token 失效', !afterLogout.body?.data?.session, afterLogout.body);
+  const bobStill = await api('GET', '/api/auth/session', { token: users.bob.token });
+  check('logout 不踢其他设备 token', !!bobStill.body?.data?.session, bobStill.body);
+
+  // 改密 bump 版本：旧 token 全失效，响应带新 session
+  const changed = await api('POST', '/api/auth/update-password', {
+    token: users.bob.token, body: { password: 'pass5678', currentPassword: 'pass1234' },
+  });
+  check('改密返回新 session', changed.status === 200 && !!changed.body?.data?.session?.access_token, changed.body);
+  const oldTokenCheck = await api('GET', '/api/auth/session', { token: users.bob.token });
+  check('改密后旧 token 失效', !oldTokenCheck.body?.data?.session, oldTokenCheck.body);
+  const newTokenCheck = await api('GET', '/api/auth/session', {
+    token: changed.body?.data?.session?.access_token,
+  });
+  check('改密新 session 可用', !!newTokenCheck.body?.data?.session, newTokenCheck.body);
+  users.bob.token = changed.body?.data?.session?.access_token;
 }
 
 // ────────────────────────────────────────────────────────────────────────────

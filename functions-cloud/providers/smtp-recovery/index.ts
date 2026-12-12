@@ -306,6 +306,14 @@ export interface RecoverySendResponse {
 }
 
 export const mainHandler = async (event: Record<string, unknown>): Promise<RecoverySendResponse> => {
+  // 防枚举统一响应：存在与否字段集一致，不回 username
+  const genericOk = (email: string): RecoverySendResponse => ({
+    ok: true,
+    sent: true,
+    masked_email: maskEmail(email),
+    expires_in_seconds: TOKEN_TTL_MS / 1000,
+    hint: '如果该邮箱已绑定账号，重置验证码邮件已经发出，请查收（含垃圾邮件箱）',
+  });
   const requestId = crypto.randomUUID().slice(0, 8);
   const body = (event?.body ?? event) as RecoverySendRequest;
   const inputEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -341,21 +349,28 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
     };
   }
 
-  // 限频：IP（事件带 headers 时）5/分钟 + 账号（邮箱维度）2/分钟，与 Edge 版同口径
+  // 限频：IP 5/分钟 + 邮箱 2/分钟。TCB 无 service_role，DB 计数表无落点，
+  // 仍为进程内 Map（多实例各算各的）；防枚举与 IP 取值已与另两路对齐。
+  // IP 优先 TCB context sourceIp（平台注入不可伪造），headers 仅回落。
   const headers = (event?.headers ?? {}) as Record<string, unknown>;
-  let clientIp = '';
-  for (const [k, v] of Object.entries(headers)) {
-    const hk = k.toLowerCase();
-    if ((hk === 'x-forwarded-for' || hk === 'x-real-ip') && typeof v === 'string' && v.trim()) {
-      clientIp = v.split(',')[0].trim();
-      break;
+  const ctx = (event?.requestContext ?? event?.context ?? {}) as Record<string, unknown>;
+  let clientIp = typeof ctx.sourceIp === 'string' ? ctx.sourceIp.trim() : '';
+  if (!clientIp) {
+    for (const [k, v] of Object.entries(headers)) {
+      const hk = k.toLowerCase();
+      if ((hk === 'cf-connecting-ip' || hk === 'x-real-ip' || hk === 'x-forwarded-for')
+        && typeof v === 'string' && v.trim()) {
+        clientIp = v.split(',')[0].trim();
+        break;
+      }
     }
   }
   if (clientIp && !allow(ipHits, clientIp, MAX_PER_IP)) {
     return { error: '操作过于频繁，请稍后再试', code: 'RATE_LIMITED', status: 429 };
   }
   if (!allow(accountHits, inputEmail, MAX_PER_ACCOUNT)) {
-    return { error: '该账号请求过于频繁，请一分钟后再试', code: 'RATE_LIMITED', status: 429 };
+    // 邮箱维度超限静默丢弃，避免 429 成为枚举信号（计数在查账号前，本身不区分存在性）
+    return genericOk(inputEmail);
   }
 
   // 按 email 反查 profiles（WorkBuddy Cloud SDK）。
@@ -399,7 +414,6 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
 
   const uid = String(profRow.id);
   const email = inputEmail;
-  const username = String(profRow.username ?? '').trim();
 
   // 签发 6 位数字验证码。必须用 randomInt 取满 0..999999：
   // 旧写法 randomBytes(2) 只有 0..65535，验证码空间被砍到 6.5 万且高位恒为 0。
@@ -431,21 +445,12 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
     } catch (rollbackErr) {
       console.error(`[recovery-provider] rollback failed ${requestId}: ${String(rollbackErr)}`);
     }
-    return {
-      code: 'RESET_CONFIG_MISSING',
-      error: '重置密码邮件发送通道尚未就绪，请联系应用管理员补齐发信配置',
-      status: 503,
-    };
+    // 发信失败只对存在账号发生，503 会枚举；统一通用响应
+    return genericOk(inputEmail);
   }
 
   console.info(`[recovery-provider] success ${requestId} masked=${maskEmail(email)}`);
-  return {
-    ok: true,
-    sent: true,
-    masked_email: maskEmail(email),
-    expires_in_seconds: TOKEN_TTL_MS / 1000,
-    username,
-  };
+  return genericOk(inputEmail);
 };
 
 export const main = mainHandler;

@@ -14,7 +14,7 @@ export function initRealtime(server: HttpServer) {
     cors: { origin: '*', methods: ['GET', 'POST'] },
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     // 握手强制验 JWT：未登录连接一律拒绝，不再放行匿名连接。
     // 前端 selfhost 适配器当前以轮询兜底、不建 socket 连接，
     // 因此收紧握手不会影响现有小程序；将来接入 socket 时须带 token。
@@ -24,7 +24,7 @@ export function initRealtime(server: HttpServer) {
     if (!token || typeof token !== 'string') {
       return next(new Error('unauthorized'));
     }
-    const user = parseAuth({ headers: { authorization: `Bearer ${token}` } } as any);
+    const user = await parseAuth({ headers: { authorization: `Bearer ${token}` } } as any);
     if (!user) return next(new Error('unauthorized'));
     socket.data.uid = user.uid;
     next();

@@ -55,7 +55,7 @@ interface AuthState {
   signUpWithUsername: (username: string, password: string) => Promise<void>;
   updatePassword: (newPassword: string, currentPassword: string) => Promise<void>;
   /** 修改登录邮箱（真实邮箱，用于接收重置密码邮件）；返回服务端最终生效的邮箱 */
-  updateEmail: (newEmail: string) => Promise<string>;
+  updateEmail: (newEmail: string, emailCode?: string) => Promise<authApi.UpdateEmailResult>;
   signOut: () => Promise<void>;
 }
 
@@ -87,7 +87,7 @@ export const useAuthStore = create<AuthState>(() => ({
   },
   signUpWithUsername: (username, password) => authApi.signUpWithUsername(username, password),
   updatePassword: (newPassword, currentPassword) => authApi.updatePassword(newPassword, currentPassword),
-  updateEmail: (newEmail) => authApi.updateEmail(newEmail),
+  updateEmail: (newEmail, emailCode) => authApi.updateEmail(newEmail, emailCode),
   signOut: () => authApi.signOut(),
 }));
 

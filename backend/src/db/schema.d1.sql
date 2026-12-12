@@ -169,3 +169,28 @@ BEGIN
       )
   WHERE id = OLD.conversation_id;
 END;
+
+-- 认证安全表（2026-12-12）：跨 isolate 限流 / token 版本 / logout 吊销 / 改邮箱验证码。
+-- 不登记 schema-map，/api/db 不可达。存量 D1 重跑本文件即可补建（IF NOT EXISTS 幂等）。
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  hit_count  INTEGER NOT NULL DEFAULT 0,
+  reset_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_token_versions (
+  user_id    TEXT PRIMARY KEY,
+  version    INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti        TEXT PRIMARY KEY,
+  user_id    TEXT,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_change_codes (
+  user_id    TEXT PRIMARY KEY,
+  new_email  TEXT NOT NULL,
+  code_hash  TEXT NOT NULL,
+  sent_at    TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0
+);

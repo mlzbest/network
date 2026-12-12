@@ -38,7 +38,15 @@
  */
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { handlePasswordRecovery } from './shared/password-recovery.ts';
+import {
+  handlePasswordRecovery,
+  sendEmailChangeCode,
+  randomRecoveryCode,
+  recoveryCodeHash,
+  recoveryCodeMatches,
+  maskEmail,
+  TOKEN_TTL_MS,
+} from './shared/password-recovery.ts';
 import { handleUsernameLogin } from './shared/username-login.ts';
 
 const corsHeaders = {
@@ -117,9 +125,10 @@ Deno.serve(async (req) => {
     const uid = userData.user.id;
     const currentEmail = (userData.user.email || '').trim();
 
-    const body = (await req.json().catch(() => ({}))) as { email?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { email?: unknown; email_code?: unknown };
     const rawInput = typeof body.email === 'string' ? body.email.trim() : '';
     const newEmail = rawInput.toLowerCase();
+    const emailCode = typeof body.email_code === 'string' ? body.email_code.trim() : '';
 
     console.info(`[${functionName}] request ${requestId} uid=${uid.slice(0, 8)} hasNewEmail=${Boolean(newEmail)}`);
 
@@ -143,6 +152,56 @@ Deno.serve(async (req) => {
     const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    // ── 改邮箱两步验证：无验证码先发码到新邮箱，确认后才真正修改 ──
+    // 此前填什么改什么、不验证归属，可抢占他人邮箱污染找回定位。
+    const { data: takenRow } = await supabaseAdmin
+      .from('profiles').select('id').eq('email', newEmail).neq('id', uid).maybeSingle();
+    if (takenRow?.id) {
+      return json({ error: '该邮箱已被其他账号使用，请换一个邮箱' }, 409);
+    }
+    if (!emailCode) {
+      const code = randomRecoveryCode();
+      const codeHash = await recoveryCodeHash(code);
+      const { error: saveErr } = await supabaseAdmin.from('email_change_codes').upsert({
+        user_id: uid, new_email: newEmail, code_hash: codeHash,
+        sent_at: new Date().toISOString(), attempts: 0,
+      });
+      if (saveErr) {
+        console.error(`[${functionName}] save email-change code failed: ${String(saveErr.message)}`);
+        return json({ error: '生成验证码失败，请稍后再试（改邮箱验证表可能未迁移）' }, 500);
+      }
+      try {
+        await sendEmailChangeCode(newEmail, code);
+      } catch (sendErr) {
+        await supabaseAdmin.from('email_change_codes').delete().eq('user_id', uid).eq('code_hash', codeHash);
+        console.error(`[${functionName}] email-change send failed: ${String((sendErr as Error)?.message ?? sendErr).slice(0, 160)}`);
+        return json({ error: '邮件发送失败，请稍后重试或联系管理员' }, 502);
+      }
+      return json({ ok: true, pending: true, masked_email: maskEmail(newEmail), expires_in_seconds: TOKEN_TTL_MS / 1000 });
+    }
+    if (!/^\d{4,10}$/.test(emailCode)) {
+      return json({ error: '验证码格式不正确，请输入邮件中的数字验证码' }, 400);
+    }
+    const { data: pendingRow } = await supabaseAdmin
+      .from('email_change_codes').select('new_email, code_hash, sent_at, attempts')
+      .eq('user_id', uid).maybeSingle();
+    if (!pendingRow || pendingRow.new_email !== newEmail) {
+      return json({ error: '请先获取验证码，或确认新邮箱与发码时一致' }, 400);
+    }
+    if (Number(pendingRow.attempts) >= 8) {
+      await supabaseAdmin.from('email_change_codes').delete().eq('user_id', uid);
+      return json({ error: '验证码尝试次数过多，请重新获取验证码' }, 429);
+    }
+    await supabaseAdmin.from('email_change_codes')
+      .update({ attempts: Number(pendingRow.attempts) + 1 }).eq('user_id', uid);
+    const sentAt = new Date(String(pendingRow.sent_at)).getTime();
+    if (!sentAt || Date.now() - sentAt > TOKEN_TTL_MS) {
+      return json({ error: '验证码已过期，请重新获取' }, 400);
+    }
+    if (!(await recoveryCodeMatches(String(pendingRow.code_hash), emailCode))) {
+      return json({ error: '验证码不正确，请核对邮件后重试' }, 400);
+    }
 
     // 记下原占位邮箱：只有原本确实是系统占位才需要保留，
     // 若用户已是真实邮箱（第二次改），继续沿用已有的 placeholder_email。
@@ -180,7 +239,7 @@ Deno.serve(async (req) => {
 
     const { data: updated, error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(uid, {
       email: newEmail,
-      email_confirm: true, // 直接确认：应用内改邮箱不引入邮件验证基础设施
+      email_confirm: true, // 已通过新邮箱验证码验证归属，直接确认
       user_metadata: newMetadata,
     });
 
@@ -195,6 +254,12 @@ Deno.serve(async (req) => {
       console.error(`[${functionName}] admin update failed ${requestId}: ${msg.slice(0, 200)}`);
       return json({ error: `修改邮箱失败: ${msg || '未知错误'}` }, 500);
     }
+
+    // profiles.email 由服务端同步（客户端已无 email 列写权限）
+    const { error: profErr } = await supabaseAdmin
+      .from('profiles').update({ email: newEmail }).eq('id', uid);
+    if (profErr) console.warn(`[${functionName}] profiles.email sync failed: ${String(profErr.message)}`);
+    await supabaseAdmin.from('email_change_codes').delete().eq('user_id', uid);
 
     console.info(
       `[${functionName}] success ${requestId} uid=${uid.slice(0, 8)} keptPlaceholder=${Boolean(placeholderEmail)} durationMs=${Date.now() - startTime}`,

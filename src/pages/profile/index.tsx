@@ -108,6 +108,8 @@ export default function ProfilePage() {
   // 修改登录邮箱弹层状态
   const [emailModalVisible, setEmailModalVisible] = useState(false);
   const [emailInput, setEmailInput] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
   const [submittingEmail, setSubmittingEmail] = useState(false);
 
   // 清除本地数据弹层状态（诊断历史 / AI 会话与模型配置 / 聊天缓存，勾选后清除）
@@ -439,6 +441,8 @@ export default function ProfilePage() {
 
   const openEmailModal = useCallback(() => {
     setEmailInput(accountEmail || '');
+    setEmailCode('');
+    setEmailCodeSent(false);
     setEmailModalVisible(true);
     logDbg('[profile] 🏷️ 打开修改邮箱弹层, 视为用户操作, 重置 120 秒起点');
     bumpGuard(genRef.current);
@@ -465,21 +469,30 @@ export default function ProfilePage() {
       Taro.showToast({ title: '新邮箱与当前邮箱相同', icon: 'none' });
       return;
     }
-    const confirm = await Taro.showModal({
-      title: '确认修改邮箱',
-      content: `新邮箱将作为登录账号并接收重置密码邮件：${trimmed}`,
-      confirmText: '确认修改',
-      cancelText: '再想想',
-    });
-    if (!confirm.confirm) return;
+    if (!emailCodeSent) {
+      const confirm = await Taro.showModal({
+        title: '发送验证码',
+        content: `将向新邮箱发送验证码，验证通过后它将作为登录账号并接收重置密码邮件：${trimmed}`,
+        confirmText: '发送验证码',
+        cancelText: '再想想',
+      });
+      if (!confirm.confirm) return;
+    } else if (!/^\d{4,10}$/.test(emailCode.trim())) {
+      Taro.showToast({ title: '请输入邮件中的验证码', icon: 'none' });
+      return;
+    }
 
     setSubmittingEmail(true);
     try {
-      const saved = await updateEmail(trimmed);
-      // 同步写回全局资料 store：其它消费方与本入口展示值保持一致
-      const updated = await profilesApi.updateProfile(user.id, { email: saved });
-      upsertProfiles([updated]);
+      const result = await updateEmail(trimmed, emailCodeSent ? emailCode.trim() : undefined);
+      if (result.pending) {
+        setEmailCodeSent(true);
+        Taro.showToast({ title: '验证码已发送', icon: 'success' });
+        return;
+      }
       setEmailModalVisible(false);
+      setEmailCodeSent(false);
+      setEmailCode('');
       logDbg('[profile] ✅ 登录邮箱已更新, 视为用户操作, 重置 120 秒起点');
       bumpGuard(genRef.current);
       Taro.showToast({ title: '邮箱已修改', icon: 'success' });
@@ -494,7 +507,7 @@ export default function ProfilePage() {
     } finally {
       setSubmittingEmail(false);
     }
-  }, [submittingEmail, user, emailInput, accountEmail, updateEmail, upsertProfiles]);
+  }, [submittingEmail, user, emailInput, emailCode, emailCodeSent, accountEmail, updateEmail]);
 
   // ---------- 清除本地数据（仅本机 Storage，不碰云端） ----------
   /** 聊天相关缓存 key 前缀白名单：按当前账号 uid 精确匹配，绝不清 chat_last_uid_v1 */
@@ -836,7 +849,7 @@ export default function ProfilePage() {
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">修改登录邮箱</Text>
             <Text className="block text-xs text-muted-foreground mb-5">
-              请填写你自己的真实邮箱。忘记密码时，重置邮件会发到这里；填写后仍可用原来的用户名和密码登录。
+              请填写你自己的真实邮箱，验证码将发到新邮箱验证归属。忘记密码时，重置邮件会发到这里；修改后仍可用原来的用户名和密码登录。
             </Text>
 
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
@@ -846,9 +859,24 @@ export default function ProfilePage() {
                 maxlength={254}
                 placeholder="name@example.com"
                 placeholderClass="text-muted-foreground"
+                disabled={emailCodeSent}
                 onInput={(e) => setEmailInput(e.detail.value)}
               />
             </View>
+
+            {emailCodeSent && (
+              <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
+                <Input
+                  className="w-full bg-transparent text-foreground"
+                  value={emailCode}
+                  maxlength={10}
+                  type="number"
+                  placeholder="请输入新邮箱收到的验证码"
+                  placeholderClass="text-muted-foreground"
+                  onInput={(e) => setEmailCode(e.detail.value)}
+                />
+              </View>
+            )}
 
             <View className="flex flex-row gap-3">
               <View
@@ -862,7 +890,7 @@ export default function ProfilePage() {
                 onClick={handleSubmitEmail}
               >
                 <Text className="text-primary-foreground font-medium">
-                  {submittingEmail ? '提交中...' : '确认修改'}
+                  {submittingEmail ? '提交中...' : emailCodeSent ? '确认修改' : '发送验证码'}
                 </Text>
               </View>
             </View>
