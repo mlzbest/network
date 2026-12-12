@@ -78,18 +78,17 @@ export async function listMessages(
     if (before) query = query.lt('created_at', before);
     const [msgRes, delRes, hidRes] = await Promise.all([
       query,
-      // 查询当前用户已软删除的消息 id（通过 JOIN 限定到当前会话，避免超长 IN 子句）
+      // 查询当前用户已软删除的消息 id（selfhost 不支持 !inner JOIN，按 user_id 全量查，
+      // 客户端用当前会话消息列表自然过滤——其他会话的删除记录不会命中，零副作用）
       supabase
         .from('message_deletes')
-        .select('message_id, messages!inner(conversation_id)')
-        .eq('user_id', currentUserId)
-        .eq('messages.conversation_id', conversationId),
-      // 查询当前用户已隐藏的消息 id（暗号链路专用；表为空时结果为空集，行为与改动前一致）
+        .select('message_id')
+        .eq('user_id', currentUserId),
+      // 查询当前用户已隐藏的消息 id（同上；表为空时结果为空集，行为与改动前一致）
       supabase
         .from('message_visibility')
-        .select('message_id, messages!inner(conversation_id)')
-        .eq('user_id', currentUserId)
-        .eq('messages.conversation_id', conversationId),
+        .select('message_id')
+        .eq('user_id', currentUserId),
     ]);
     if (msgRes.error) throw new Error(`查询消息失败: ${msgRes.error.message}`);
     if (delRes.error) throw new Error(`查询删除记录失败: ${delRes.error.message}`);
@@ -289,11 +288,11 @@ export async function listHiddenMessageIds(
   currentUserId: string,
 ): Promise<Set<string>> {
   try {
+    // selfhost 不支持 !inner JOIN；按 user_id 全量查，调用方用当前会话消息列表自然过滤
     const { data, error } = await supabase
       .from('message_visibility')
-      .select('message_id, messages!inner(conversation_id)')
-      .eq('user_id', currentUserId)
-      .eq('messages.conversation_id', conversationId);
+      .select('message_id')
+      .eq('user_id', currentUserId);
     if (error) throw new Error(error.message);
     return new Set((data ?? []).map((d) => d.message_id));
   } catch (e: any) {

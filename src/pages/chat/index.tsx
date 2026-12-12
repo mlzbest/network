@@ -865,7 +865,7 @@ export default function ChatPage() {
         realtimeConnectedRef.current = true;
         // Realtime成功后,停止轮询(如果正在轮询)
         if (pollingTimerRef.current) {
-          clearInterval(pollingTimerRef.current);
+          clearTimeout(pollingTimerRef.current);
           pollingTimerRef.current = null;
           logDbg('[chat] Realtime已连接,停止轮询');
         }
@@ -893,7 +893,7 @@ export default function ChatPage() {
       clearWhereWait();
       // 清理轮询
       if (pollingTimerRef.current) {
-        clearInterval(pollingTimerRef.current);
+        clearTimeout(pollingTimerRef.current);
         pollingTimerRef.current = null;
       }
     };
@@ -930,86 +930,95 @@ export default function ChatPage() {
   const notifyPeerTyping = () => sendTypingSignal('start');
 
   // 轮询函数:定期检查新消息和已读状态(Realtime降级方案)
+  // 优化：单次 /api/poll 请求同时返回新消息+状态变更，自适应间隔（活跃时快、空闲时慢）
   const startPolling = () => {
     if (pollingTimerRef.current) {
-      clearInterval(pollingTimerRef.current);
+      clearTimeout(pollingTimerRef.current);
     }
-    logDbg('[chat] 🔄 启动轮询模式,每1秒增量检查一次新消息和已读状态');
-    pollingTimerRef.current = setInterval(async () => {
+    let tickCount = 0;
+    let currentInterval = 800; // 初始 800ms，快速catch-up
+    logDbg('[chat] 🔄 启动轮询模式,自适应间隔(800ms→1500ms)');
+    const doPoll = async () => {
       if (!conversationId || !user) return;
-
       try {
         const user_id = useAuthStore.getState().user?.id;
         if (!user_id) return;
 
         const currentMessages = useMessagesStore.getState().messages;
-
-        // 增量拉取1:对方新消息——以「已知最后一条消息的服务端时间」为游标(而非本地时钟),
-        // 避免设备时钟偏差漏拉;结果集极小、单次往返即拿到新消息。
         const lastKnownAt = currentMessages.length > 0
           ? new Date(currentMessages[currentMessages.length - 1].created_at).getTime()
           : 0;
         const cursor = Math.max(lastKnownAt, lastPeerMsgAtRef.current);
-        const peerNew = await messagesApi.listPeerMessagesSince(
-          conversationId, user_id, new Date(cursor - 2000).toISOString(),
-        );
-        logDbg('[chat] 轮询增量拉取完成: 对方新消息', peerNew.length, '条(静态导入模式)');
+
+        // 单次请求同时拿到新消息 + 状态变更（省一半 HTTP 往返）
+        const res = await Taro.request({
+          url: `${supabaseUrl}/api/poll`,
+          method: 'POST',
+          header: { 'Content-Type': 'application/json' },
+          data: { conversation_id: conversationId, since_iso: new Date(cursor - 2000).toISOString() },
+        });
+        const pollData = res.data?.data;
+        const peerNew: any[] = pollData?.newMessages ?? [];
+        const statusChanges: any[] = pollData?.statusChanges ?? [];
 
         if (peerNew.length > 0) {
           const knownIds = new Set(useMessagesStore.getState().messages.map((m) => m.id));
           const fresh = peerNew.filter((m) => !knownIds.has(m.id));
           if (fresh.length > 0) {
-            // 计算从对方发出到本机发现的真实延迟(ms),用于评估接收速度
             const firstSentAt = new Date(fresh[0].created_at).getTime();
             logDbg('[chat] 轮询发现对方新消息:', fresh.length, '条, 接收延迟(ms):', Date.now() - firstSentAt);
             fresh.forEach((m) => {
               receiveMessage(m);
               lastPeerMsgAtRef.current = Math.max(lastPeerMsgAtRef.current, new Date(m.created_at).getTime());
-              // where 指令：Realtime 不可用时的降级通道同样要生效，否则弱网下 where 会失效
               if (isWhereCommand(m)) {
                 void handleWhereCommand(m);
               } else if (isWhereAck(m)) {
-                // 暗号回执：降级通道同样要处理，否则弱网下 A 的 where 永远隐藏不掉
                 void handleWhereAck(m);
               }
             });
             markAsRead(conversationId);
+            currentInterval = 800; // 收到消息，重置为快速轮询
           }
         }
 
-        // 增量拉取2:自己发出消息的送达/已读/撤回状态变化——只查自己发的、三项回执至少一项非空的行
-        const mineChanged = await messagesApi.listMyChangedMessages(conversationId, user_id);
-        let hasStatusChange = false;
-        const changeMap = new Map(mineChanged.map((m) => [m.id, m]));
-        latestLoop: for (const cm of useMessagesStore.getState().messages) {
-          if (cm.sender_id === user_id) {
-            const remote = changeMap.get(cm.id);
-            if (
-              remote &&
-              (remote.delivered_at !== cm.delivered_at ||
-                remote.read_at !== cm.read_at ||
-                remote.revoked_at !== cm.revoked_at)
-            ) {
-              hasStatusChange = true;
-              break latestLoop;
+        // 状态变更：送达/已读/撤回
+        if (statusChanges.length > 0) {
+          const changeMap = new Map(statusChanges.map((m) => [m.id, m]));
+          let hasStatusChange = false;
+          latestLoop: for (const cm of useMessagesStore.getState().messages) {
+            if (cm.sender_id === user_id) {
+              const remote = changeMap.get(cm.id);
+              if (remote && (remote.delivered_at !== cm.delivered_at || remote.read_at !== cm.read_at || remote.revoked_at !== cm.revoked_at)) {
+                hasStatusChange = true;
+                break latestLoop;
+              }
             }
           }
+          if (hasStatusChange) {
+            logDbg('[chat] 轮询检测到送达/已读/撤回状态变化');
+            useMessagesStore.setState({
+              messages: useMessagesStore.getState().messages.map((m) => {
+                const remote = m.sender_id === user_id ? changeMap.get(m.id) : undefined;
+                return remote ? { ...m, delivered_at: remote.delivered_at, read_at: remote.read_at, revoked_at: remote.revoked_at } : m;
+              }),
+            });
+          }
         }
-        if (hasStatusChange) {
-          logDbg('[chat] 轮询检测到送达/已读/撤回状态变化');
-          useMessagesStore.setState({
-            messages: useMessagesStore.getState().messages.map((m) => {
-              const remote = m.sender_id === user_id ? changeMap.get(m.id) : undefined;
-              return remote
-                ? { ...m, delivered_at: remote.delivered_at, read_at: remote.read_at, revoked_at: remote.revoked_at }
-                : m;
-            }),
-          });
-        }
+
+        // 自适应：前5次快速，之后放宽到1500ms
+        tickCount++;
+        if (tickCount >= 5 && currentInterval < 1500) currentInterval = 1500;
       } catch (e) {
         console.error('[chat] 轮询失败:', e);
       }
-    }, 1000); // 每1秒轮询一次
+    };
+    // 自适应间隔轮询
+    const scheduleNext = () => {
+      doPoll().finally(() => {
+        pollingTimerRef.current = setTimeout(scheduleNext, currentInterval) as any;
+      });
+    };
+    scheduleNext();
   };
 
   // ===== 贴底判定(瀑布式跟随的开关) =====

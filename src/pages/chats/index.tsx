@@ -1351,7 +1351,7 @@ const ChatsPage = () => {
 
             <View className="px-4 py-2">
               <Input
-                className="w-full bg-secondary rounded-lg px-3 py-2 text-foreground text-sm"
+                className="w-full h-10 bg-secondary rounded-lg px-3 text-foreground text-sm border-0"
                 value={pickerKeyword}
                 onInput={(e) => setPickerKeyword(e.detail.value)}
                 placeholder="搜索用户名 / 昵称"

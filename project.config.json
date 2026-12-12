@@ -2,7 +2,7 @@
   "miniprogramRoot": "./dist",
   "projectname": "检测网络",
   "description": "检测网络：网络诊断与 AI 解读",
-  "appid": "wx24a39e0a660ee585",
+  "appid": "wx3b3d0c415b56997b",
   "setting": {
     "urlCheck": true,
     "es6": false,

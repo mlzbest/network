@@ -146,4 +146,45 @@ export async function dataRouter(app: FastifyInstance) {
 
     return reply.code(404).send({ error: `未知 RPC: ${name}` });
   });
+
+  // 合并轮询：一次请求同时返回「对方新消息」+「自己消息状态变更」
+  // 替代前端两次独立 API 调用，省一半 HTTP 往返
+  app.post('/api/poll', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { conversation_id, since_iso } = (req.body ?? {}) as {
+      conversation_id?: string;
+      since_iso?: string;
+    };
+    if (!conversation_id || !since_iso) {
+      return reply.code(400).send({ error: '缺少 conversation_id / since_iso' });
+    }
+
+    // 1. 对方新消息（排除已软删/已隐藏）
+    const { rows: newMsgs } = await query(
+      `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.content_type,
+              m.media_url, m.reply_to_id, m.reply_to_content,
+              m.created_at, m.delivered_at, m.read_at, m.revoked_at
+       FROM messages m
+       WHERE m.conversation_id = ?
+         AND m.sender_id <> ?
+         AND m.created_at > ?
+         AND NOT EXISTS (SELECT 1 FROM message_deletes md WHERE md.message_id = m.id AND md.user_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM message_visibility mv WHERE mv.message_id = m.id AND mv.user_id = ?)
+       ORDER BY m.created_at ASC`,
+      [conversation_id, user.uid, since_iso, user.uid, user.uid],
+    );
+
+    // 2. 自己消息的送达/已读/撤回状态变更
+    const { rows: statusChanges } = await query(
+      `SELECT id, delivered_at, read_at, revoked_at
+       FROM messages
+       WHERE conversation_id = ? AND sender_id = ?
+         AND (delivered_at IS NOT NULL OR read_at IS NOT NULL OR revoked_at IS NOT NULL)
+       ORDER BY created_at DESC`,
+      [conversation_id, user.uid],
+    );
+
+    return reply.send({ data: { newMessages: newMsgs, statusChanges }, error: null });
+  });
 }

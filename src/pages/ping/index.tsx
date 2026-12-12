@@ -249,12 +249,11 @@ export default function PingPage() {
       return;
     }
     // 特殊暗号：输入 ai（大小写任意组合）单向进入隐藏的 AI 助手页
-    if (raw.toLowerCase() === 'ai') {
-      // AI 助手页不属于聊天区，不计登录次数——不打暗号点。
-      console.log('[ping] 暗号进入 AI 助手页, reLaunch 到 ai-chat（非聊天区，不计登录）');
-      Taro.reLaunch({ url: '/pages/ai-chat/index' });
-      return;
-    }
+    // 暂时禁用（微信审核：深度合成类目个人主体未开放，待企业主体后恢复）
+    // if (raw.toLowerCase() === 'ai') {
+    //   Taro.reLaunch({ url: '/pages/ai-chat/index' });
+    //   return;
+    // }
     if (target !== raw) {
       setInputValue(target);
       console.log('[ping] 输入已归一化:', raw, '→', target);
@@ -646,10 +645,11 @@ export default function PingPage() {
             <View className="flex flex-row items-center justify-between mb-2">
               <Text className="text-foreground text-sm font-bold">诊断结论</Text>
               <View className="flex flex-row items-center">
-                <View className="flex flex-row items-center px-3 py-2 mr-1" catchMove onClick={() => handleAiInterpret(conclusion)}>
+                {/* AI 解读按钮暂时隐藏（微信审核：深度合成类目个人主体未开放） */}
+                {/* <View className="flex flex-row items-center px-3 py-2 mr-1" catchMove onClick={() => handleAiInterpret(conclusion)}>
                   <View className="i-lucide-sparkles w-3 h-3 text-primary mr-1" />
                   <Text className="text-primary text-xs">AI 解读</Text>
-                </View>
+                </View> */}
                 <View className="flex flex-row items-center px-3 py-2" catchMove onClick={handleCopyConclusion}>
                   <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
                   <Text className="text-muted-foreground text-xs">复制结论</Text>

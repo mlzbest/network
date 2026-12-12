@@ -725,7 +725,7 @@ export default function ProfilePage() {
         </View>
         <Text className="text-foreground mt-1">检测网络</Text>
         <Text className="text-xs text-muted-foreground mt-1 leading-relaxed">
-          网络诊断 + AI 解读，帮你快速判断「是网络的问题还是网站的问题」。
+          网络诊断，帮你快速判断「是网络的问题还是网站的问题」。
         </Text>
         <Text className="text-xs text-muted-foreground mt-2">当前运行环境：{version.source}</Text>
       </View>

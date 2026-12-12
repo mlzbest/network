@@ -434,13 +434,16 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       } catch (e) {
         console.warn('[messages-store] 发送后写入消息缓存失败:', e);
       }
-      // 更新会话最后消息（不阻塞发送）。非文字类型直接写中文占位符，
-      // 让「旧缓存快照 / RPC 降级」等读不到类型的场景也不会露出 [image]/[voice]。
-      const summary = contentType === 'text' ? content : lastMessageLabel(contentType, content);
-      logDbg(`[messages-store] 🏷️ 会话摘要写入: type=${contentType} → "${summary}"`);
-      conversationsApi.updateLastMessage(conversationId, summary).catch((e) => {
-        console.warn('[messages-store] 更新会话最后消息失败:', e);
-      });
+      // 更新会话最后消息（不阻塞发送）。文字类型由数据库触发器自动维护
+      // （INSERT 触发器写 last_message=NEW.content），无需额外 API 调用；
+      // 非文字类型（image/voice）content 可能为空，触发器写不友好标签，手动补中文占位符。
+      if (contentType !== 'text') {
+        const summary = lastMessageLabel(contentType, content);
+        logDbg(`[messages-store] 🏷️ 会话摘要写入: type=${contentType} → "${summary}"`);
+        conversationsApi.updateLastMessage(conversationId, summary).catch((e) => {
+          console.warn('[messages-store] 更新会话最后消息失败:', e);
+        });
+      }
       return message;
     } catch (err) {
       // 失败：保留占位行 + 记录失败标记与载荷，页面据此显示红色感叹号
