@@ -147,4 +147,16 @@ export function publicUrl(bucket: string, path: string): string {
   return base ? `${base}${rel}` : rel;
 }
 
+/**
+ * 强制走后端代理的公开读 URL（忽略 R2_PUBLIC_URL 直出）。
+ * 签名 URL 必须用它：R2 直出域不经过后端，无法校验 HMAC 签名；
+ * 配置了 R2_PUBLIC_URL 时 media_url 历史直链仍可读（compat），
+ * 但新签发的签名地址一律回后端代理校验。
+ */
+export function proxyPublicUrl(bucket: string, path: string): string {
+  const rel = proxyRelativeUrl(bucket, path);
+  const base = (env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  return base ? `${base}${rel}` : rel;
+}
+
 export { getBaseDir };

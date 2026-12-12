@@ -36,6 +36,15 @@ const schema = z
     // 对外可访问的基址（如 https://api.example.com）。用于把上传后的相对路径
     // 拼成绝对 URL——小程序无法加载相对路径的图片。未配置时返回相对路径。
     PUBLIC_BASE_URL: z.string().optional(),
+    // 媒体签名 URL：compat（默认，无签名仍可读）| enforce（已知桶无签名 403）。
+    // 密钥由 JWT_SECRET 派生，不新增必填项。开启 enforce 前见 storage/signing.ts 头注释。
+    MEDIA_SIGNING_MODE: z.preprocess(
+      (v) => (v === '' || v == null ? 'compat' : v),
+      z.enum(['compat', 'enforce']),
+    ),
+    MEDIA_SIGNED_URL_TTL_SECONDS: positiveInt(600),
+    // 允许签名/强制签名的桶，逗号分隔
+    MEDIA_SIGNED_BUCKETS: textWithDefault('chat-media'),
     // 可选：Meoo Cloud 老库连接串，仅用于 pg_dump 同步提示（不进运行时逻辑）
     MEOO_DATABASE_URL: z.string().optional(),
     // 找回密码发信通道。Workers Free 无 TCP socket，SMTP 不可用，必须走 HTTP 邮件 API。

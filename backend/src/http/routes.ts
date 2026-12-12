@@ -1,6 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../auth/guard.js';
-import { uploadObject, readObject, removeObject, publicUrl } from '../storage/index.js';
+import { uploadObject, readObject, removeObject, publicUrl, proxyPublicUrl } from '../storage/index.js';
+import {
+  isKnownMediaBucket,
+  mediaSigningMode,
+  signMedia,
+  signedUrlTtlSeconds,
+  verifyMediaSignature,
+} from '../storage/signing.js';
 
 /**
  * 核心路由（健康探活 + 对象存储）。
@@ -15,8 +22,10 @@ import { uploadObject, readObject, removeObject, publicUrl } from '../storage/in
  *   需管理员在存储侧清理；前端当前并无删除调用）。
  * - Content-Type 由服务端按扩展名白名单决定，不信任客户端传入值；
  *   html/svg/js 等可执行类型不予放行，杜绝同域存储型 XSS。
- * - 公开读保留（小程序图片/语音靠公开 URL 加载，签名 URL 另行规划），
- *   但响应带 nosniff + CSP sandbox，且类型只出白名单。
+ * - 公开读带 nosniff + CSP sandbox，类型只出白名单。签名 URL 已落地：
+ *   已登录用户经 POST /api/storage/sign 批量换短时签名地址；公开读校验
+ *   签名+过期。MEDIA_SIGNING_MODE=compat（默认）无签名仍可读只记日志，
+ *   =enforce 时已知桶无签名 403（开启前置见 storage/signing.ts）。
  */
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 与 Fastify bodyLimit 12MiB（含 base64 膨胀）匹配
@@ -94,24 +103,89 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ data: { path: storedPath, publicUrl: publicUrl(bucket, storedPath) }, error: null });
   });
 
+  // 签名 URL 批量换取（Bearer 鉴权）：前端媒体加载前把历史公开 URL 的
+  // bucket+path 批量换成短时签名地址。仅已知桶、路径规范化后才签，
+  // 签名绑定 bucket+path+exp。注意：当前不校验请求者与文件的归属/会话
+  // 关系（2 人应用 + 路径含随机名，登录态即门槛）；若将来多用户化，
+  // 应在此按 messages 参与者关系收紧。
+  app.post('/api/storage/sign', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { items } = (req.body ?? {}) as { items?: Array<{ bucket?: string; path?: string }> };
+    if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+      return reply.code(400).send({ error: 'items 数量需在 1~100 之间' });
+    }
+    const out = [];
+    for (const item of items) {
+      const bucket = String(item?.bucket ?? '');
+      const clean = normalizeClientPath(String(item?.path ?? ''));
+      if (!isValidBucket(bucket) || !isKnownMediaBucket(bucket) || !clean) {
+        return reply.code(400).send({ error: 'bucket 或 path 非法' });
+      }
+      const signed = signMedia(bucket, clean);
+      const encodedPath = clean.split('/').map(encodeURIComponent).join('/');
+      const base = proxyPublicUrl(bucket, encodedPath);
+      out.push({
+        bucket,
+        path: clean,
+        url: `${base}?exp=${signed.exp}&sig=${signed.sig}`,
+        expiresAt: signed.exp,
+      });
+    }
+    return reply.send({
+      data: { items: out, expiresIn: signedUrlTtlSeconds(), mode: mediaSigningMode() },
+      error: null,
+    });
+  });
+
   // 公开读（头像 / 缩略图 / 聊天媒体）
   app.get('/api/storage/public/*', async (req, reply) => {
     const wildcard = (req.params as any)['*'] as string;
     // 形如 /api/storage/public/<bucket>/<path...>
     const match = `/${wildcard}`.match(/^\/([^/]+)\/(.+)$/);
     if (!match) return reply.code(400).send({ error: '路径格式错误' });
-    const bucket = decodeURIComponent(match[1]);
-    const path = decodeURIComponent(match[2]);
-    if (!isValidBucket(bucket) || !normalizeClientPath(path)) {
+    let bucket: string;
+    let path: string;
+    try {
+      bucket = decodeURIComponent(match[1]);
+      path = decodeURIComponent(match[2]);
+    } catch {
       return reply.code(400).send({ error: '路径格式错误' });
     }
-    const { buffer, error } = await readObject(bucket, path);
+    const clean = normalizeClientPath(path);
+    if (!isValidBucket(bucket) || !clean || clean !== path) {
+      return reply.code(400).send({ error: '路径格式错误' });
+    }
+    // 签名校验：带了 exp/sig 就必须验过（compat 下也不放行伪造/过期签名）；
+    // 无签名时 compat 放行记日志、enforce 对已知桶拒绝。
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const hasSig = q.exp !== undefined || q.sig !== undefined;
+    let signedOk = false;
+    if (hasSig) {
+      const verdict = verifyMediaSignature(bucket, clean, q.exp, q.sig);
+      if (verdict !== 'ok') {
+        return reply.code(403).send({ error: verdict === 'expired' ? '链接已过期' : '链接签名无效' });
+      }
+      signedOk = true;
+    } else if (isKnownMediaBucket(bucket)) {
+      if (mediaSigningMode() === 'enforce') {
+        return reply.code(403).send({ error: '需要签名链接' });
+      }
+      console.warn(`[storage] unsigned public read bucket=${bucket} (compat mode)`);
+    }
+    const { buffer, error } = await readObject(bucket, clean);
     if (error || !buffer) return reply.code(404).send({ error: '文件不存在' });
     // 不回放存储侧/客户端声明的类型，只按扩展名白名单出类型
-    reply.header('Content-Type', EXT_MIME[extOf(path)] || 'application/octet-stream');
+    reply.header('Content-Type', EXT_MIME[extOf(clean)] || 'application/octet-stream');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', 'sandbox');
-    reply.header('Cache-Control', 'public, max-age=3600');
+    // 签名内容是私有的：禁止共享缓存，浏览器缓存不超过签名剩余寿命
+    if (signedOk) {
+      const remain = Math.max(0, Number(q.exp) - Math.floor(Date.now() / 1000));
+      reply.header('Cache-Control', `private, max-age=${Math.min(3600, remain)}`);
+    } else {
+      reply.header('Cache-Control', 'public, max-age=3600');
+    }
     return reply.send(buffer);
   });
 
