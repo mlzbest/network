@@ -39,6 +39,22 @@ function sha256Hex(s: string): string {
   return createHash('sha256').update(s, 'utf8').digest('hex');
 }
 
+/**
+ * 找回验证码哈希（v2）：以服务端密钥为 pepper 做带盐哈希，存 `v2:<hex>`。
+ * 6 位数字码空间仅 10^6，无盐 sha256 一旦哈希泄露可秒级离线还原；
+ * pepper 取 JWT_SECRET（部署必填、仅服务端持有），无需新增环境变量。
+ * 校验时兼容旧版无盐哈希（过渡期存量验证码，TTL 仅 10 分钟）。
+ * 注意：轮换 JWT_SECRET 会使未过期的验证码失效，用户重新获取即可。
+ */
+function recoveryCodeHash(code: string): string {
+  return `v2:${sha256Hex(`recovery:v2:${env.JWT_SECRET}:${code}`)}`;
+}
+
+function recoveryCodeMatches(stored: string, code: string): boolean {
+  const want = stored.startsWith('v2:') ? recoveryCodeHash(code) : sha256Hex(code);
+  return stored.toLowerCase() === want.toLowerCase();
+}
+
 // 限频（实例级内存，重启清零；与原 Edge Function 同口径）
 const RATE_WINDOW_MS = 60_000;
 const MAX_PER_IP = 5;
@@ -125,7 +141,7 @@ async function recoverySend(
   }
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  const tokenHash = sha256Hex(code);
+  const tokenHash = recoveryCodeHash(code);
   await query(
     'UPDATE profiles SET recovery_token_hash = ?, recovery_sent_at = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id = ?',
     [tokenHash, account.id],
@@ -192,11 +208,10 @@ async function recoveryVerify(
     return { status: 429, body: { error: '验证码尝试次数过多，请重新获取验证码' } };
   }
 
-  const wantHash = sha256Hex(inputToken);
   let hit = false;
   let expired = false;
   if (prof.recovery_token_hash) {
-    hit = prof.recovery_token_hash.toLowerCase() === wantHash;
+    hit = recoveryCodeMatches(prof.recovery_token_hash, inputToken);
     const sentAt = prof.recovery_sent_at ? new Date(prof.recovery_sent_at).getTime() : 0;
     if (hit && (!sentAt || Date.now() - sentAt > TOKEN_TTL_MS)) {
       hit = false;

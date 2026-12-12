@@ -397,6 +397,95 @@ section('实时推送（Socket.IO）');
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+section('安全回归（列名注入 / IDOR / 存储归属 / 匿名 socket）');
+{
+  // filter 列名注入：子查询表达式列名必须被拒
+  const r = await db(users.carol.token, {
+    op: 'select', table: 'profiles',
+    filters: [{ t: 'eq', c: "(SELECT content FROM messages LIMIT 1)", v: 'x' }],
+  });
+  check('filter 列名注入 → error', !!r.body?.error, r.body);
+}
+{
+  // 敏感列预言机：拿 recovery_token_hash 当过滤列必须被拒
+  const r = await db(users.carol.token, {
+    op: 'select', table: 'profiles',
+    filters: [{ t: 'like', c: 'recovery_token_hash', v: 'a%' }],
+  });
+  check('敏感列过滤（预言机）→ error', !!r.body?.error, r.body);
+}
+{
+  // 任意列写：改消息 sender_id / 改自己 openid 必须被拒
+  const r1 = await db(users.alice.token, {
+    op: 'update', table: 'messages',
+    values: { sender_id: users.bob.id },
+    filters: [{ t: 'eq', c: 'conversation_id', v: convId }],
+  });
+  check('update sender_id → error', !!r1.body?.error, r1.body);
+  const r2 = await db(users.alice.token, {
+    op: 'update', table: 'profiles',
+    values: { openid: 'pwned' },
+    filters: [{ t: 'eq', c: 'id', v: users.alice.id }],
+  });
+  check('update openid → error', !!r2.body?.error, r2.body);
+}
+{
+  // /api/poll IDOR：非参与者 carol 拿 conversation_id 窃听 → 403
+  const r = await api('POST', '/api/poll', {
+    token: users.carol.token,
+    body: { conversation_id: convId, since_iso: '1970-01-01T00:00:00.000Z' },
+  });
+  check('非参与者 /api/poll → 403', r.status === 403, r.body);
+  const ok = await api('POST', '/api/poll', {
+    token: users.bob.token,
+    body: { conversation_id: convId, since_iso: '1970-01-01T00:00:00.000Z' },
+  });
+  check('参与者 /api/poll → 200', ok.status === 200, ok.body);
+}
+{
+  // purge 非参与者 → false 且不写标记（随后双向删除仍应正常工作）
+  const r = await rpc(users.carol.token, 'purge_conversation_if_both_deleted', {
+    _conversation_id: convId,
+  });
+  check('非参与者 purge → false', r.body?.data === false, r.body);
+}
+{
+  // 存储归属：alice 上传后 bob 不能删；路径带 uid 前缀
+  const payload = Buffer.from(`own-${RUN}`).toString('base64');
+  const up = await api('POST', '/api/storage/upload', {
+    token: users.alice.token,
+    body: { bucket: 'chat-media', path: `own-${RUN}.txt`, contentBase64: payload },
+  });
+  const stored = up.body?.data?.path ?? '';
+  check('上传落到 uid 前缀路径', stored.startsWith(`${users.alice.id}/`), up.body);
+  const del = await api('POST', '/api/storage/remove', {
+    token: users.bob.token,
+    body: { bucket: 'chat-media', paths: [stored] },
+  });
+  check('他人删除文件 → 403', del.status === 403, del.body);
+  const delOwn = await api('POST', '/api/storage/remove', {
+    token: users.alice.token,
+    body: { bucket: 'chat-media', paths: [stored] },
+  });
+  check('本人删除文件 → 200', delOwn.status === 200, delOwn.body);
+}
+{
+  // 匿名 socket 必须被拒
+  let io = null;
+  try { ({ io } = await import('socket.io-client')); } catch { /* 跳过 */ }
+  if (io) {
+    const socket = io(BASE, { transports: ['websocket'], reconnection: false, timeout: 5000 });
+    const connected = await new Promise((resolve) => {
+      socket.on('connect', () => resolve(true));
+      socket.on('connect_error', () => resolve(false));
+      setTimeout(() => resolve(false), 5000);
+    });
+    check('匿名 Socket.IO 连接 → 被拒', connected === false);
+    socket.close();
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 section('双向删除后彻底清理');
 {
   const r1 = await rpc(users.alice.token, 'purge_conversation_if_both_deleted', {

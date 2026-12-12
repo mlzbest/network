@@ -181,7 +181,8 @@ section('适配器 storage');
     const text = await res.text();
     check('upload 后回读内容一致', res.status === 200 && text === content, { status: res.status, text });
 
-    const rm = await sb.storage.from('avatars').remove([`e2e/${RUN}.txt`]);
+    // 删除须用服务端返回的真实 path（含 uid 归属前缀）
+    const rm = await sb.storage.from('avatars').remove([data.path]);
     check('remove → 真实转发后端删除接口', !rm.error && rm.data?.removed === 1, {
       data: rm.data, error: rm.error,
     });

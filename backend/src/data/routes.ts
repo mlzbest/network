@@ -112,7 +112,16 @@ export async function dataRouter(app: FastifyInstance) {
     if (name === 'purge_conversation_if_both_deleted') {
       const convId = (params as any)?._conversation_id as string | undefined;
       if (!convId) return reply.code(400).send({ error: '缺少 _conversation_id' });
-      // 先写入当前用户的软删除标记（等价原 SECURITY DEFINER 前置步骤）
+      // 先校验参与者：非参与者不得对任意会话写删除标记（也避免存在性预言机）
+      const conv = await query<{ user1_id: string; user2_id: string }>(
+        'SELECT user1_id, user2_id FROM conversations WHERE id = ?',
+        [convId],
+      );
+      const convRow = conv.rows[0];
+      if (!convRow || (convRow.user1_id !== user.uid && convRow.user2_id !== user.uid)) {
+        return reply.send({ data: false, error: null });
+      }
+      // 写入当前用户的软删除标记（等价原 SECURITY DEFINER 前置步骤）
       await query(
         `INSERT INTO conversation_deletes (user_id, conversation_id)
          VALUES (?, ?)
@@ -120,12 +129,6 @@ export async function dataRouter(app: FastifyInstance) {
         [user.uid, convId],
       );
       // SQLite 无 plpgsql：函数体改写为应用层判定 + 级联删除
-      const conv = await query<{ user1_id: string; user2_id: string }>(
-        'SELECT user1_id, user2_id FROM conversations WHERE id = ?',
-        [convId],
-      );
-      const convRow = conv.rows[0];
-      if (!convRow) return reply.send({ data: false, error: null });
       const d1 = await query(
         'SELECT EXISTS(SELECT 1 FROM conversation_deletes WHERE conversation_id = ? AND user_id = ?) AS d',
         [convId, convRow.user1_id],
@@ -158,6 +161,15 @@ export async function dataRouter(app: FastifyInstance) {
     };
     if (!conversation_id || !since_iso) {
       return reply.code(400).send({ error: '缺少 conversation_id / since_iso' });
+    }
+
+    // 参与者校验：非参与者不得按 conversation_id 窃听他人会话（IDOR）
+    const conv = await query(
+      'SELECT id FROM conversations WHERE id = ? AND (user1_id = ? OR user2_id = ?) LIMIT 1',
+      [conversation_id, user.uid, user.uid],
+    );
+    if (!conv.rows[0]) {
+      return reply.code(403).send({ error: '会话不存在或不属于你' });
     }
 
     // 1. 对方新消息（排除已软删/已隐藏）

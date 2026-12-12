@@ -66,24 +66,36 @@ class Builder {
   }
 }
 
-function buildFilter(f: Filter, b: Builder): string {
+/**
+ * 过滤列校验：列名无法参数化，只能白名单。filter/or 的列名此前未校验，
+ * 任意登录用户可把列名写成子查询表达式注入，或拿敏感列当过滤列逐字猜值
+ * （敏感列预言机）。所有过滤列必须在表列白名单内且不在敏感列名单内。
+ */
+function assertFilterColumn(table: string, col: string): void {
+  if (!isKnownColumn(table, col) || (SENSITIVE_COLUMNS[table] ?? []).includes(col)) {
+    throw new Error(`未知或不允许过滤的列: ${table}.${col}`);
+  }
+}
+
+function buildFilter(table: string, f: Filter, b: Builder): string {
   // .or('col.op.val,col2.op2.val') 原始字符串：客户端直接透传，这里解析
   if (f.t === 'or' && (f as any).raw && !f.parts) {
     f = parseOr((f as any).raw as string);
   }
+  if (f.t === 'or') {
+    const parts = (f.parts ?? []).map((p) => {
+      assertFilterColumn(table, p.c);
+      return `(${buildSimple(p.c, p.op, p.v, b)})`;
+    });
+    return parts.length ? parts.join(' OR ') : '1=0';
+  }
   const col = f.c!;
+  assertFilterColumn(table, col);
   if (f.t === 'in') {
     const arr = Array.isArray(f.v) ? (f.v as unknown[]) : [];
     if (arr.length === 0) return '1=0'; // 空集 → 不匹配任何行
     const placeholders = arr.map((x) => b.next(x));
     return `${col} IN (${placeholders.join(', ')})`;
-  }
-  if (f.t === 'or') {
-    const parts = (f.parts ?? []).map((p) => {
-      const inner = buildSimple(p.c, p.op, p.v, b);
-      return `(${inner})`;
-    });
-    return parts.length ? parts.join(' OR ') : '1=0';
   }
   if (f.t === 'is') {
     if (f.v === null || f.v === 'null') return `${col} IS NULL`;
@@ -98,44 +110,76 @@ function buildFilter(f: Filter, b: Builder): string {
 }
 
 function buildSimple(col: string, op: string, value: unknown, b: Builder): string {
-  const sqlOp = SIMPLE_OP[op] ?? '=';
+  // PostgREST 的 not.is.null / is.null（回执查询在用）
+  if (op === 'not.is' && (value === null || value === 'null')) return `${col} IS NOT NULL`;
+  if (op === 'is' && (value === null || value === 'null')) return `${col} IS NULL`;
+  const sqlOp = SIMPLE_OP[op];
+  if (!sqlOp) throw new Error(`不支持的过滤操作符: ${op}`);
   return `${col} ${sqlOp} ${b.next(value)}`;
 }
 
 /**
  * 解析 PostgREST 风格的 `.or('user1_id.eq.x,user2_id.eq.y')` 文本。
- * 仅支持 `col.op.val` 逗号分隔，op ∈ {eq,neq,gt,gte,lt,lte}。
+ * 支持 `col.op.val` 与 `col.not.is.null` 逗号分隔。
+ * 解析失败的段直接抛错（此前静默跳过，会把条件悄悄放宽）。
  */
 export function parseOr(raw: string): Filter {
   const parts: Array<{ c: string; op: string; v: unknown }> = [];
   for (const seg of raw.split(',')) {
-    const m = seg.trim().match(/^(\w+)\.(\w+)\.(.+)$/);
-    if (!m) continue;
+    const m = seg.trim().match(/^(\w+)\.(not\.is|\w+)\.(.+)$/);
+    if (!m) throw new Error(`无法解析 or 条件: ${seg.trim()}`);
     parts.push({ c: m[1], op: m[2], v: m[3] });
   }
   return { t: 'or', parts };
 }
 
 /**
- * 不允许经 /api/db 下发的敏感列。
- * `profiles` 的 SELECT 对全体登录用户开放（联系人列表/对端资料需要），
- * 若直接 `SELECT *` 会把口令哈希与找回令牌哈希一起返回给前端，必须剔除。
- * 后端 auth 层读这些列走的是 pool.query 直连，不经过本引擎，因此不受影响。
+ * 不允许经 /api/db 过滤/写入的敏感列（防预言机与任意列写）。
+ * profiles 的 SELECT 对全体登录用户开放（联系人列表/对端资料需要），
+ * 因此返回行也要剔除：口令/找回哈希对所有人（含本人）剔除；
+ * email/openid/unionid/recovery_sent_at 仅本人行保留，他人行剔除。
+ * 后端 auth/edge 层读这些列走 pool.query 直连，不经过本引擎，不受影响。
  */
 const SENSITIVE_COLUMNS: Record<string, string[]> = {
+  profiles: ['password_hash', 'recovery_token_hash', 'recovery_sent_at', 'email', 'openid', 'unionid'],
+};
+
+const ALWAYS_STRIP: Record<string, string[]> = {
   profiles: ['password_hash', 'recovery_token_hash'],
 };
 
-function stripSensitive(table: string, rows: any[]): any[] {
+function stripSensitive(table: string, rows: any[], uid: string): any[] {
   const cols = SENSITIVE_COLUMNS[table];
   if (!cols || cols.length === 0) return rows;
+  const always = ALWAYS_STRIP[table] ?? [];
   return rows.map((row) => {
     if (!row) return row;
     const copy = { ...row };
-    for (const c of cols) delete copy[c];
+    for (const c of always) delete copy[c];
+    if (copy.id !== uid) {
+      for (const c of cols) delete copy[c];
+    }
     return copy;
   });
 }
+
+/**
+ * update 列级写白名单：只允许前端实际在用的列（已读/撤回/资料编辑/会话摘要等）。
+ * 归属列（id/user_id/sender_id/conversation_id/user1_id/user2_id）与敏感列一律禁写，
+ * 防止参与者改对方消息发送者、换会话成员、改绑 openid 等。
+ * 未列出的表不允许经 /api/db update。
+ */
+const UPDATE_WRITABLE: Record<string, Set<string>> = {
+  profiles: new Set([
+    'nickname', 'avatar_url', 'email', 'hide_presence',
+    'last_login_at', 'last_logout_at', 'last_seen_boundary_at', 'last_active_at',
+    'presence_state', 'presence_at', 'last_lat', 'last_lng', 'last_location_at',
+  ]),
+  conversations: new Set(['last_message', 'last_message_at']),
+  messages: new Set(['read_at', 'delivered_at', 'revoked_at']),
+  user_location_history: new Set(['name', 'address']),
+  user_we_run_steps: new Set(['steps', 'updated_at']),
+};
 
 /**
  * 执行一次查询。返回 { data, error }，形状对齐 supabase-js。
@@ -169,11 +213,11 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
       for (const f of spec.filters ?? []) {
-        where.push(buildFilter(f, b));
+        where.push(buildFilter(table, f, b));
       }
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       for (const o of spec.order ?? []) {
-        if (!isKnownColumn(table, o.c)) {
+        if (!isKnownColumn(table, o.c) || (SENSITIVE_COLUMNS[table] ?? []).includes(o.c)) {
           return { data: null, error: { message: `未知排序列: ${table}.${o.c}` } };
         }
       }
@@ -188,14 +232,19 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
             })
             .join(', ');
       }
-      if (typeof spec.limit === 'number') sql += ` LIMIT ${Math.max(0, Math.floor(spec.limit))}`;
-      if (typeof spec.offset === 'number') sql += ` OFFSET ${Math.max(0, Math.floor(spec.offset))}`;
+      if (typeof spec.limit === 'number') sql += ` LIMIT ${Math.min(1000, Math.max(0, Math.floor(spec.limit)))}`;
+      if (typeof spec.offset === 'number') sql += ` OFFSET ${Math.min(100000, Math.max(0, Math.floor(spec.offset)))}`;
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows), spec);
+      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 
     if (op === 'insert') {
       const values = await enforceInsertOwner(table, spec.values ?? {}, uid);
+      for (const c of Object.keys(values)) {
+        if ((SENSITIVE_COLUMNS[table] ?? []).includes(c)) {
+          return { data: null, error: { message: `不允许写入敏感列: ${table}.${c}` } };
+        }
+      }
       const cols = Object.keys(values);
       if (cols.length === 0) {
         return { data: null, error: { message: 'insert 至少需要一个字段' } };
@@ -206,7 +255,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       )}) RETURNING *`;
       const res = await query(sql, b.values);
       // insert 同样要支持 .select(...).single()：PostgREST 语义下返回插入行本身
-      return finalizeSelect(stripSensitive(table, res.rows), spec);
+      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 
     if (op === 'update') {
@@ -215,17 +264,23 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       if (setCols.length === 0) {
         return { data: null, error: { message: 'update 至少需要一个字段' } };
       }
+      const writable = UPDATE_WRITABLE[table];
+      for (const c of setCols) {
+        if (!writable || !writable.has(c)) {
+          return { data: null, error: { message: `不允许更新的列: ${table}.${c}` } };
+        }
+      }
       // 参数消费顺序必须与 SQL 文本顺序一致：SET 的 ? 在前，ownership/过滤在后
       const sets = setCols.map((c) => `${c} = ${b.next((values as any)[c])}`);
       if (ownership) for (const p of ownership.params) b.next(p);
       let sql = `UPDATE ${table} SET ${sets.join(', ')}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
-      for (const f of spec.filters ?? []) where.push(buildFilter(f, b));
+      for (const f of spec.filters ?? []) where.push(buildFilter(table, f, b));
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       sql += ' RETURNING *';
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows), spec);
+      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 
     if (op === 'delete') {
@@ -234,11 +289,11 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       let sql = `DELETE FROM ${table}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
-      for (const f of spec.filters ?? []) where.push(buildFilter(f, b));
+      for (const f of spec.filters ?? []) where.push(buildFilter(table, f, b));
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       sql += ' RETURNING *';
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows), spec);
+      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 
     return { data: null, error: { message: `不支持的操作: ${op}` } };

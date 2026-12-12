@@ -263,7 +263,9 @@ const selfhostStorage = {
         // 否则小程序 <Image> 无法加载（小程序没有同源概念）。
         const raw = res.data?.publicUrl as string | undefined;
         const publicUrl = raw && !/^https?:\/\//i.test(raw) ? `${BASE}${raw}` : raw;
-        return { data: { path, publicUrl }, error: null };
+        // 服务端会把文件落到 <uid>/ 前缀下，真实路径以响应为准，
+        // 否则前端按原 path 拼的公开 URL 会 404。
+        return { data: { path: (res.data?.path as string) || path, publicUrl }, error: null };
       },
       getPublicUrl(path: string) {
         const url = `${BASE}/api/storage/public/${encodeURIComponent(bucket)}/${String(path).replace(
