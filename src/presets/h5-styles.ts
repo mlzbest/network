@@ -134,8 +134,7 @@ textarea.taro-textarea {
 
 function injectStyles() {
   const style = document.createElement('style');
-  style.innerHTML =
-    H5_BASE_STYLES;
+  style.textContent = H5_BASE_STYLES;
   document.head.appendChild(style);
 }
 

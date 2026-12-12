@@ -3,6 +3,7 @@ import { supabase } from '@/supabase/client';
 import type { Profile } from '@/api/profiles';
 import * as profilesApi from '@/api/profiles';
 import { loadProfileCache, persistProfileCache, clearProfileCache } from '@/lib/profile-cache';
+import { sanitizeProfileRow } from '@/lib/profile-sanitize';
 import { useAuthStore } from './auth-store';
 import { logDbg } from '../lib/logger';
 
@@ -145,7 +146,9 @@ export const useProfilesStore = create<ProfilesState>((set, get) => ({
   },
 
   upsert: (profiles) => {
-    const fresh = (profiles ?? []).filter((p) => p && p.id);
+    // 白名单剥离：Realtime payload.new 可能含敏感列（email/openid/recovery_*），
+    // 入 store/落盘前一律只留公开列（见 lib/profile-sanitize）
+    const fresh = (profiles ?? []).filter((p) => p && p.id).map((p) => sanitizeProfileRow(p as any) as Profile);
     if (fresh.length === 0) return;
     // merge 而非整行覆盖：Realtime payload 可能缺列，整行覆盖会把已有字段抹掉；
     // 字段全同则跳过 set 与落盘（心跳回环等无变化 upsert 不再触发整页重渲染）
@@ -228,7 +231,7 @@ export function warmupProfilesStore(): number {
  * 这导致聊天页顶部对方信息延迟高达 30 秒（轮询间隔），体验极差。
  *
  * 【工作原理】模块加载时即建立订阅，不受 auth 状态影响。
- * RLS 会自动过滤，只推送当前用户有权看到的行（所有人可读，故全量推送）。
+ * RLS 按行过滤；列级 GRANT 是否过滤 payload 未经实测，upsert 白名单剥离兜底。
  * 收到事件后直接用 payload.new 更新 store，零网络延迟。
  *
  * 【WAL REPLICA IDENTITY 注意】PostgreSQL 默认 FULL 模式，payload.new 包含完整行数据。

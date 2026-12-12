@@ -1,6 +1,7 @@
 import Taro from '@tarojs/taro';
 import type { Profile } from '@/api/profiles';
 import { logDbg } from './logger';
+import { sanitizeProfileRow } from './profile-sanitize';
 
 /**
  * 用户资料的纯持久层：只负责把「id → 资料」映射读写到本地存储。
@@ -36,7 +37,14 @@ export function loadProfileCache(): ProfileMap {
       logDbg(`[profile-cache] ⚠️ 缓存归属(${uid.slice(0, 8)})≠当前用户(${currentUid.slice(0, 8)})，丢弃防串号`);
       return {};
     }
-    if (map && typeof map === 'object') return map;
+    if (map && typeof map === 'object') {
+      // 存量缓存可能含旧版写入的敏感列，读时剥离
+      const clean: ProfileMap = {};
+      for (const [id, row] of Object.entries(map)) {
+        if (row && typeof row === 'object') clean[id] = sanitizeProfileRow(row as any) as Profile;
+      }
+      return clean;
+    }
   } catch (e) {
     console.warn('[profile-cache] 读取缓存失败:', e);
   }
@@ -47,7 +55,9 @@ export function loadProfileCache(): ProfileMap {
  * 成功/失败都打日志——此前"每次进页都要等网络"的排查关键就在于写入是否真的落盘。 */
 export function persistProfileCache(map: ProfileMap): void {
   try {
-    Taro.setStorageSync(CACHE_KEY, { uid: readLastUid(), map });
+    const clean: ProfileMap = {};
+    for (const [id, row] of Object.entries(map)) clean[id] = sanitizeProfileRow(row as any) as Profile;
+    Taro.setStorageSync(CACHE_KEY, { uid: readLastUid(), map: clean });
     logDbg(`[profile-cache] 💾 资料缓存已落盘 ${Object.keys(map).length} 份（归属用户: ${readLastUid().slice(0, 8) || '未知'}）`);
   } catch (e) {
     console.warn('[profile-cache] ❌ 写入缓存失败（下次冷启动将无法秒出，需等网络）:', e);
