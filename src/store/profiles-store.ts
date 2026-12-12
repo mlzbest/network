@@ -37,6 +37,15 @@ interface ProfilesState {
 
 /** 进行中的补拉请求：同一批 id 并发调用 ensure 时复用同一个 Promise，避免重复打网络 */
 const inflight = new Map<string, Promise<void>>();
+/** refresh 去重：同批 id 10s 内只真拉一次（didShow/tick/Realtime 事件三路重复拉同一批人） */
+const refreshInflight = new Map<string, Promise<void>>();
+const refreshLastAt = new Map<string, number>();
+/** 落盘 trailing 防抖：心跳 upsert 每 45s 同步写整表，合并为 2s 后一次 */
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+function persistDebounced(byId: ProfileMap) {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => { persistTimer = null; persistProfileCache(byId); }, 2000);
+}
 
 /** 已确认下载成功过的头像 URL：用于预热去重（URL 带时间戳天然唯一，改图即换 key） */
 export const avatarLoadedUrls = new Set<string>();
@@ -115,33 +124,52 @@ export const useProfilesStore = create<ProfilesState>((set, get) => ({
   refresh: async (ids) => {
     const uniq = Array.from(new Set(ids.filter(Boolean)));
     if (uniq.length === 0) return;
-    try {
-      const list = await profilesApi.fetchProfilesByIds(uniq, true);
-      get().upsert(list);
-      logDbg(`[profiles-store] 🔄 强制刷新 ${list.length}/${uniq.length} 份资料`);
-    } catch (e) {
-      console.warn('[profiles-store] 强制刷新资料失败:', e);
-    }
+    const key = stableKey(uniq);
+    const pending = refreshInflight.get(key);
+    if (pending) return pending;
+    if (Date.now() - (refreshLastAt.get(key) ?? 0) < 10_000) return;
+    const task = (async () => {
+      try {
+        const list = await profilesApi.fetchProfilesByIds(uniq, true);
+        refreshLastAt.set(key, Date.now());
+        get().upsert(list);
+        logDbg(`[profiles-store] 🔄 强制刷新 ${list.length}/${uniq.length} 份资料`);
+      } catch (e) {
+        console.warn('[profiles-store] 强制刷新资料失败:', e);
+      } finally {
+        refreshInflight.delete(key);
+      }
+    })();
+    refreshInflight.set(key, task);
+    return task;
   },
 
   upsert: (profiles) => {
     const fresh = (profiles ?? []).filter((p) => p && p.id);
     if (fresh.length === 0) return;
+    // merge 而非整行覆盖：Realtime payload 可能缺列，整行覆盖会把已有字段抹掉；
+    // 字段全同则跳过 set 与落盘（心跳回环等无变化 upsert 不再触发整页重渲染）
+    const changed = fresh.filter((p) => {
+      const old = get().byId[p.id];
+      if (!old) return true;
+      return Object.entries(p).some(([k, v]) => v !== undefined && (old as any)[k] !== v);
+    });
+    if (changed.length === 0) return;
     set((state) => {
       const next: ProfileMap = { ...state.byId };
-      for (const p of fresh) next[p.id] = p;
+      for (const p of changed) next[p.id] = { ...state.byId[p.id], ...p };
       // 头像 URL 一旦变化（改头像），让旧图缓存失效，避免 <Image src> 命中旧图不更新
-      for (const p of fresh) {
+      for (const p of changed) {
         const old = state.byId[p.id];
         if (old && old.avatar_url !== p.avatar_url && old.avatar_url) avatarLoadedUrls.delete(old.avatar_url);
       }
-      persistProfileCache(next);
+      persistDebounced(next);
       return { byId: next };
     });
-    logDbg(`[profiles-store] ⬆️ 并入 ${fresh.length} 份资料，全局现有 ${Object.keys(get().byId).length} 份`);
+    logDbg(`[profiles-store] ⬆️ 并入 ${changed.length} 份资料，全局现有 ${Object.keys(get().byId).length} 份`);
     // 预热：小程序端用 Image 组件把头像提前下载进微信图片缓存（同 URL 二次渲染直接命中）；
     // H5 端 preloadAvatar 走 new Image()。两端各自静默失败不阻塞。
-    for (const p of fresh) preloadAvatar(p.avatar_url);
+    for (const p of changed) preloadAvatar(p.avatar_url);
   },
 
   reset: () => {

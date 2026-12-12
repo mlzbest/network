@@ -20,7 +20,7 @@ const TOKEN_KEY = 'selfhost_auth_token';
 const UID_KEY = 'selfhost_auth_uid';
 
 // ─── token 存取（Taro 存储，web/小程序通用）──────────────────────────────────
-function getToken(): string {
+export function getSelfhostToken(): string {
   try {
     return (Taro.getStorageSync(TOKEN_KEY) as string) || '';
   } catch {
@@ -52,7 +52,7 @@ async function shFetch<T = any>(
 ): Promise<{ data: T | null; error: { message: string; status?: number } | null }> {
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const token = getToken();
+    const token = getSelfhostToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await Taro.request({
       url: `${BASE}${path}`,
@@ -345,7 +345,7 @@ const selfhostAuth = {
   },
 
   async getSession() {
-    const token = getToken();
+    const token = getSelfhostToken();
     if (!token) return { data: { session: null } };
     const res = await shFetch('/api/auth/session', undefined, 'GET');
     if (res.error || !res.data?.session) return { data: { session: null } };
@@ -419,7 +419,7 @@ export const selfhostClient = {
     return channel?.unsubscribe?.() ?? Promise.resolve({ error: null });
   },
   getBusinessUserId() {
-    return getToken() ? getSelfUid() : null;
+    return getSelfhostToken() ? getSelfUid() : null;
   },
 };
 

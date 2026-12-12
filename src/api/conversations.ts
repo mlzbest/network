@@ -308,13 +308,19 @@ export async function ensureConversationExists(
   deletedByMe: boolean;
   conversation: Conversation | null;
 }> {
-  const [conversation, myDeletedSet] = await Promise.all([
+  const [conversation, deletedRow] = await Promise.all([
     getConversation(conversationId),
-    fetchMyDeletedConvIds(currentUserId),
+    // 只查本会话一行（此前全量拉本人全部已删会话 id 只为查一个）
+    supabase
+      .from('conversation_deletes')
+      .select('conversation_id')
+      .eq('user_id', currentUserId)
+      .eq('conversation_id', conversationId)
+      .limit(1),
   ]);
   const belongsToMe =
     !!conversation && (conversation.user1_id === currentUserId || conversation.user2_id === currentUserId);
-  const deletedByMe = myDeletedSet.has(conversationId);
+  const deletedByMe = (deletedRow.data?.length ?? 0) > 0;
   logDbg(
     `[api] 🔎 会话有效性校验: ${conversationId} → ` +
       `${belongsToMe ? '存在且属于本人' : conversation ? '存在但不含当前用户' : '不存在（已被双方彻底清理）'}` +

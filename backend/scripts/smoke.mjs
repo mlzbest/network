@@ -309,7 +309,7 @@ section('RPC');
 {
   const r = await rpc(users.alice.token, 'get_conversation_summaries', {});
   const row = (r.body?.data ?? []).find((x) => x.conversation_id === convId);
-  check('get_conversation_summaries → 返回该会话且统计正确', !!row && Number(row.visible_count) >= 2, r.body);
+  check('get_conversation_summaries → 返回该会话且 visible_count 为 EXISTS 语义(1)', !!row && Number(row.visible_count) === 1, r.body);
 }
 {
   const r = await rpc(users.alice.token, 'unknown_fn', {});
@@ -441,6 +441,14 @@ section('安全回归（列名注入 / IDOR / 存储归属 / 匿名 socket）');
     body: { conversation_id: convId, since_iso: '1970-01-01T00:00:00.000Z' },
   });
   check('参与者 /api/poll → 200', ok.status === 200, ok.body);
+  // status 游标：用 serverTime 再 poll，无新变更时 statusChanges 应为空（限界回归）
+  const cursor = ok.body?.data?.serverTime;
+  check('/api/poll 返回 serverTime 游标', !!cursor, ok.body);
+  const again = await api('POST', '/api/poll', {
+    token: users.alice.token,
+    body: { conversation_id: convId, since_iso: new Date().toISOString(), status_since_iso: cursor },
+  });
+  check('游标后无变更 → statusChanges 空', (again.body?.data?.statusChanges ?? []).length === 0, again.body);
 }
 {
   // purge 非参与者 → false 且不写标记（随后双向删除仍应正常工作）

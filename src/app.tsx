@@ -120,6 +120,7 @@ const App = ({ children }: PropsWithChildren) => {
     // 根因：此前 Realtime 订阅只在聊天页/会话列表页建立，用户在其他页面时收不到新消息推送。
     // 方案：App 级建立全局订阅，监听所有 messages INSERT 事件，收到后触发 chats-store 刷新。
     let globalMessagesChannel: any = null;
+    let globalRefreshTimer: any = null;
     const startGlobalMessagesRealtime = () => {
       const st = useAuthStore.getState();
       if (!st.user?.id || st.bootstrapped) return; // 过渡态无 token，订阅会被 RLS 当匿名挡掉
@@ -144,11 +145,25 @@ const App = ({ children }: PropsWithChildren) => {
             const latencyMs = Date.now() - sentAt;
             logDbg(`[app] ⚡ 全局 Realtime 收到新消息: ${newMsg.id.substring(0, 8)}... 会话 ${newMsg.conversation_id.substring(0, 8)}... 发送者 ${newMsg.sender_id.substring(0, 8)}... 延迟 ${latencyMs}ms`);
 
-            // 触发 chats-store 刷新会话列表（含未读数更新）
-            const fetchConversations = useChatsStore.getState().fetchConversations;
-            if (fetchConversations) {
-              logDbg('[app] 🔄 触发 chats-store 刷新会话列表');
-              void fetchConversations(true); // force=true 跳过在途请求复用
+            // 会话列表刷新去重（此前每条 INSERT 无防抖 force 全量刷新，
+            // 连发 10 条约 30 请求并行）：
+            // - 自己发的：本地乐观更新已覆盖，跳过
+            // - 在 chats 页：页面通道 300ms 防抖独占刷新，跳过
+            // - 在 chat 页：只标 dirty，返回列表 didShow 本就 force 刷新
+            // - 其他页面：800ms 合并窗口后 force 刷新一次（角标延迟 ≤0.8s）
+            const myId = useAuthStore.getState().user?.id;
+            const routeNow = (() => {
+              try {
+                const ps = Taro.getCurrentPages();
+                return ps[ps.length - 1]?.route || '';
+              } catch { return ''; }
+            })();
+            if (newMsg.sender_id !== myId && routeNow !== 'pages/chats/index' && routeNow !== 'pages/chat/index') {
+              if (globalRefreshTimer) clearTimeout(globalRefreshTimer);
+              globalRefreshTimer = setTimeout(() => {
+                globalRefreshTimer = null;
+                void useChatsStore.getState().fetchConversations(true);
+              }, 800);
             }
 
             // 如果当前正在聊天详情页，且消息属于该会话，触发 messages-store 接收

@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useMessagesStore, msgCacheKeyOf } from '@/store/messages-store';
 import { useAuthStore } from '@/store/auth-store';
 import { useChatsStore } from '@/store/chats-store';
-import { supabase, supabaseUrl } from '@/supabase/client';
+import { supabase, supabaseUrl, isSelfhost } from '@/supabase/client';
+import { getSelfhostToken } from '@/supabase/selfhost-client';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { useKeyboardOffset } from '@/lib/hooks/use-keyboard-offset';
 import { uploadToSupabase, publicMediaUrl, selectMediaFiles, selectMessageFile, compressImageFile, compressImageFilesBatch, isPrivacyNotDeclaredError } from '@/lib/upload';
@@ -205,7 +206,8 @@ export default function ChatPage() {
   const hiddenClickTimerRef = useRef<any>(null);
   const pollingTimerRef = useRef<any>(null); // 轮询计时器(Realtime降级方案)
   const realtimeConnectedRef = useRef(false); // Realtime连接状态
-  const lastPeerMsgAtRef = useRef(0); // 最近一条对方消息的服务端时间戳(ms),用于计算推送延迟
+  const lastPeerMsgAtRef = useRef(0);
+  const statusCursorRef = useRef(''); // 回执轮询游标（服务端时刻），限界 statusChanges 流量 // 最近一条对方消息的服务端时间戳(ms),用于计算推送延迟
   const timerIdCounter = useRef<number>(0); // 计时器ID计数器,用于验证setTimeout是否是当前有效的
   const [uploading, setUploading] = useState(false); // 图片上传状态
   // 【多图取消】代次令牌：取消时递增，压缩回调 / 上传队列 / 发送阶段各自校验，不匹配即丢弃回包。
@@ -891,7 +893,7 @@ export default function ChatPage() {
     }
     let tickCount = 0;
     let currentInterval = 800; // 初始 800ms，快速catch-up
-    logDbg('[chat] 🔄 启动轮询模式,自适应间隔(800ms→1500ms)');
+    logDbg('[chat] 🔄 启动轮询模式,自适应间隔(800ms→5s 空闲退避)');
     const doPoll = async () => {
       if (!conversationId || !user) return;
       try {
@@ -904,16 +906,39 @@ export default function ChatPage() {
           : 0;
         const cursor = Math.max(lastKnownAt, lastPeerMsgAtRef.current);
 
-        // 单次请求同时拿到新消息 + 状态变更（省一半 HTTP 往返）
-        const res = await Taro.request({
-          url: `${supabaseUrl}/api/poll`,
-          method: 'POST',
-          header: { 'Content-Type': 'application/json' },
-          data: { conversation_id: conversationId, since_iso: new Date(cursor - 2000).toISOString() },
-        });
-        const pollData = res.data?.data;
-        const peerNew: any[] = pollData?.newMessages ?? [];
-        const statusChanges: any[] = pollData?.statusChanges ?? [];
+        // selfhost：单次 /api/poll 同时拿新消息+状态变更（须带 Bearer，此前漏带恒 401）；
+        // legacy：/api/poll 不存在（此前恒 404），改走 PostgREST 增量查询两路并行。
+        // status 游标限界回执流量，服务端 serverTime 为下一轮游标。
+        let peerNew: any[] = [];
+        let statusChanges: any[] = [];
+        if (isSelfhost) {
+          const res = await Taro.request({
+            url: `${supabaseUrl}/api/poll`,
+            method: 'POST',
+            header: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${getSelfhostToken()}`,
+            },
+            data: {
+              conversation_id: conversationId,
+              since_iso: new Date(cursor - 2000).toISOString(),
+              status_since_iso: statusCursorRef.current || undefined,
+            },
+          });
+          const pollData = res.data?.data;
+          peerNew = pollData?.newMessages ?? [];
+          statusChanges = pollData?.statusChanges ?? [];
+          if (pollData?.serverTime) statusCursorRef.current = pollData.serverTime;
+        } else {
+          const sinceIso = new Date(cursor - 2000).toISOString();
+          const statusSince = statusCursorRef.current || undefined;
+          const pollStartedAt = new Date().toISOString();
+          [peerNew, statusChanges] = await Promise.all([
+            messagesApi.listPeerMessagesSince(conversationId, user_id, sinceIso),
+            messagesApi.listMyChangedMessages(conversationId, user_id, statusSince),
+          ]);
+          statusCursorRef.current = pollStartedAt;
+        }
 
         if (peerNew.length > 0) {
           const knownIds = new Set(useMessagesStore.getState().messages.map((m) => m.id));
@@ -959,9 +984,17 @@ export default function ChatPage() {
           }
         }
 
-        // 自适应：前5次快速，之后放宽到1500ms
+        // 自适应退避：有变化保持 800ms；连续无变化逐级放宽 1.5s→3s→5s，
+        // 空闲请求量从约 40 次/分钟降到约 12 次/分钟，收到消息立即回快速档。
         tickCount++;
-        if (tickCount >= 5 && currentInterval < 1500) currentInterval = 1500;
+        if (peerNew.length === 0 && statusChanges.length === 0) {
+          if (tickCount >= 20) currentInterval = 5000;
+          else if (tickCount >= 10) currentInterval = 3000;
+          else if (tickCount >= 5) currentInterval = 1500;
+        } else {
+          tickCount = 0;
+          currentInterval = 800;
+        }
       } catch (e) {
         console.error('[chat] 轮询失败:', e);
       }
@@ -998,6 +1031,11 @@ export default function ChatPage() {
   // ⚠️ 必须与下方面板渲染块的 `EMOJI_PANEL_H` / `EMOJI_ACTION_BAR_H` 严格同源，
   //    两处不一致会让最新消息被面板遮住或下方留出空白。
   const inputAreaH = showEmojiPanel ? EMOJI_PANEL_H + EMOJI_ACTION_BAR_H : 130;
+  // 渲染预计算：messageId/selected 改 Set O(1) 查询（此前每行 messages.some +
+  // selectedIds.includes，打字触发整页渲染时 O(n²)）；dateKey 每条只算一次。
+  const messageIdSet = useMemo(() => new Set(messages.map((m) => m.id)), [messages]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const messageDateKeys = useMemo(() => messages.map((m) => dateKey(m.created_at)), [messages]);
   const viewportH = Math.max((sysInfo.windowHeight || 667) - keyboardOffset - navH - inputAreaH, 200);
 
   // 程序化滚底统一出口:递增计数器保证 scrollTop 同值也能触发更新,并登记「本次为程序滚动」
@@ -1066,9 +1104,16 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyboardOffset, showEmojiPanel]);
 
+  const lastSendRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const onSendText = useCallback(async () => {
     const text = inputValue.trim();
     if (!text || !conversationId) return;
+    // 防连点重复发送：800ms 内同文本只发一次
+    const nowMs = Date.now();
+    if (lastSendRef.current.text === text && nowMs - lastSendRef.current.at < 800) return;
+    lastSendRef.current = { text, at: nowMs };
+    // 乐观清空输入框：感知延迟不再等完整 RTT（失败时下方 catch 回填）
+    setInputValue('');
 
     try {
       logDbg('[chat] 发送文字消息:', text, replyTo ? '引用消息:' + replyTo.id : '');
@@ -1095,8 +1140,7 @@ export default function ChatPage() {
       // 广播一条 stop 让对方立刻撤掉指示，不必等它的静默计时到期。
       sendTypingSignal('stop');
 
-      // 清空输入框、引用状态并保持焦点
-      setInputValue('');
+      // 引用状态清空并保持焦点（输入框已乐观清空）
       setReplyTo(null);
       setInputFocus(true);
 
@@ -3616,7 +3660,7 @@ export default function ChatPage() {
                 const isMine = msg.sender_id === user?.id;
                 // 日期分隔头：与上一条消息不同天时在本条前插入（撤回占位行同样参与判断）
                 const prevMsg = msgIdx > 0 ? messages[msgIdx - 1] : null;
-                const showDateHeader = !prevMsg || dateKey(prevMsg.created_at) !== dateKey(msg.created_at);
+                const showDateHeader = !prevMsg || messageDateKeys[msgIdx - 1] !== messageDateKeys[msgIdx];
                 // 发送者资料：统一从全局 store 按 id 查（同一用户只存一份，消息行不再逐条携带）
                 const senderProfile = profileById[msg.sender_id] || null;
                 const senderAvatar =
@@ -3636,12 +3680,12 @@ export default function ChatPage() {
                     dateHeaderText={showDateHeader ? formatDateHeader(msg.created_at) : ''}
                     timeText={formatTime(msg.created_at)}
                     isLast={msgIdx === messages.length - 1}
-                    quoteGone={!!msg.reply_to_id && !messages.some((m) => m.id === msg.reply_to_id)}
+                    quoteGone={!!msg.reply_to_id && !messageIdSet.has(msg.reply_to_id)}
                     senderAvatar={senderAvatar}
                     senderName={senderName}
                     isFailed={failedIds.has(msg.id)}
                     isSending={sendingIds.has(msg.id)}
-                    isSelected={selectedIds.includes(msg.id)}
+                    isSelected={selectedIdSet.has(msg.id)}
                     isHighlighted={highlightId === msg.id}
                     selectMode={selectMode}
                     renderContent={renderMessageContent}

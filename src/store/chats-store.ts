@@ -169,7 +169,8 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     if (inflightFetch && force) {
       logDbg('[chats-store] 🔄 强制刷新：忽略在途请求，重新发起会话列表查询');
     }
-    set({ loading: true });
+    // 已有列表时后台刷新不翻 loading，避免整页重渲染闪烁
+    if (!get().loaded) set({ loading: true });
     // 局部变量持有本次 Promise：finally 里必须比对「当前 inflightFetch 是否还是自己」再清空。
     // 否则「旧请求 finally 晚于新请求赋值」时会把新请求的引用误清，导致并发去重失效、重复打 RPC。
     // ⚠️ 用「哨兵对象 + 闭包内比对」而非直接引用 task：task 在自身 finally 里被引用会触发 TS2454。
@@ -185,12 +186,19 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
           `[chats-store] ✅ 会话列表已更新: ${conversations.length} 个会话, 耗时 ${Date.now() - startedAt}ms` +
             ` | 最新 last_message_at=${conversations[0]?.last_message_at ?? '-'}${force ? ' (force)' : ''}`,
         );
-        set({ conversations, loaded: true, loadError: false });
-        // 写入本地缓存快照（静默失败，不阻塞主流程）
-        try {
-          Taro.setStorageSync(CONV_CACHE_KEY(user.id), conversations);
-        } catch (e) {
-          console.warn('[chats-store] 写入会话缓存失败:', e);
+        // 指纹未变（id+last_message_at+unread+last_message 全同）跳过 set 与
+        // 快照同步写盘：Realtime 高频触发时多数刷新数据没变，省整表渲染+IO。
+        const fp = (list: typeof conversations) =>
+          list.map((c) => `${c.id}|${c.last_message_at ?? ''}|${c.unread_count ?? ''}|${c.last_message ?? ''}`).join(';');
+        if (get().loaded && fp(get().conversations) === fp(conversations)) {
+          logDbg('[chats-store] ⏭️ 会话列表指纹未变，跳过 set 与写盘');
+        } else {
+          set({ conversations, loaded: true, loadError: false });
+          try {
+            Taro.setStorageSync(CONV_CACHE_KEY(user.id), conversations);
+          } catch (e) {
+            console.warn('[chats-store] 写入会话缓存失败:', e);
+          }
         }
       } catch (e) {
         console.error('[chats-store] 查询会话失败:', e);

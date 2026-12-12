@@ -1,4 +1,6 @@
 export default defineAppConfig({
+  // 按需注入：非入口页 JS（约 264KB）延迟到 navigate 时注入，冷启动只解析入口所需
+  lazyCodeLoading: 'requiredComponents',
   pages: [
     'pages/ping/index',
     'pages/chats/index',

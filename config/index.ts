@@ -186,6 +186,32 @@ export default defineConfig<'vite'>(async (merge, _env) => {
                     }),
                   ]
                 : []),
+        {
+          // 图标 WXSS 去重（generateBundle 阶段）：egoist 图标每个 SVG 写三遍
+          // （-webkit-mask/mask 字面量 + --svg 变量），字面量被 var(--svg) 覆盖
+          // 纯浪费解析量（app-origin.wxss 89.8K 中图标约 64.6K）。PostCSS 阶段
+          // 图标尚未生成（weapp-tailwindcss 后处理），故在产物阶段删字面量声明。
+          name: 'icon-wxss-dedupe',
+          writeBundle(options: any) {
+            const dir = options?.dir;
+            if (!dir) return;
+            const walk = (d: string) => {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const fp = path.join(d, e.name);
+                if (e.isDirectory()) walk(fp);
+                else if (e.name.endsWith('.wxss')) {
+                  const css = fs.readFileSync(fp, 'utf8');
+                  const out = css.replace(
+                    /(-webkit-)?mask-image:url\("data:image\/svg\+xml,[^"]*"\)\s*;(?=[^}]*--svg:)/g,
+                    '',
+                  );
+                  if (out !== css) fs.writeFileSync(fp, out);
+                }
+              }
+            };
+            walk(dir);
+          },
+        },
               UnifiedViteWeappTailwindcssPlugin({
                 rem2rpx: true,
                 cssEntries: [path.resolve(__dirname, '../src/app.css')],

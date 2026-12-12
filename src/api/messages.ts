@@ -218,7 +218,8 @@ export async function listPeerMessagesSince(
     .eq('conversation_id', conversationId)
     .neq('sender_id', currentUserId)
     .gt('created_at', sinceIso)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true })
+    .limit(500);
   if (error) throw new Error(`增量查询新消息失败: ${error.message}`);
   if (!data || data.length === 0) return [];
 
@@ -256,6 +257,7 @@ export async function listPeerMessagesSince(
 export async function listMyChangedMessages(
   conversationId: string,
   currentUserId: string,
+  statusSinceIso?: string,
 ): Promise<
   Array<{
     id: string;
@@ -264,12 +266,19 @@ export async function listMyChangedMessages(
     revoked_at: string | null;
   }>
 > {
-  const { data, error } = await supabase
+  // 限界：有游标按三变更时刻过滤；无游标只回最近 200 条。
+  // 此前无界返回全部历史回执，轮询每轮重复传输（5 千条约 700KB/轮）。
+  let q = supabase
     .from('messages')
     .select('id, delivered_at, read_at, revoked_at')
     .eq('conversation_id', conversationId)
-    .eq('sender_id', currentUserId)
-    .or('delivered_at.not.is.null,read_at.not.is.null,revoked_at.not.is.null');
+    .eq('sender_id', currentUserId);
+  q = statusSinceIso
+    ? q.or(
+        `delivered_at.gt.${statusSinceIso},read_at.gt.${statusSinceIso},revoked_at.gt.${statusSinceIso}`,
+      )
+    : q.or('delivered_at.not.is.null,read_at.not.is.null,revoked_at.not.is.null');
+  const { data, error } = await q.order('created_at', { ascending: false }).limit(statusSinceIso ? 500 : 200);
   if (error) throw new Error(`查询送达/已读/撤回回执失败: ${error.message}`);
   return data ?? [];
 }
@@ -384,13 +393,28 @@ export async function hideMessageForPeer(
  * 简化实现：直接查对方发来的最近 N 条 text 消息（升序返回），由调用方按
  * 「最后一条位置消息的时间」过滤出真正待回复的那些。
  */
+// 进页自愈与离线补发会先后各查一次同一批 where：5s 内共享同一 Promise 去重
+const whereCmdCache = new Map<string, { at: number; task: Promise<Message[]> }>();
 export async function listPeerWhereCommands(
+  conversationId: string,
+  currentUserId: string,
+): Promise<Message[]> {
+  const cacheKey = `${conversationId}:${currentUserId}`;
+  const hit = whereCmdCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 5000) return hit.task;
+  const task = listPeerWhereCommandsInner(conversationId, currentUserId);
+  whereCmdCache.set(cacheKey, { at: Date.now(), task });
+  return task;
+}
+
+async function listPeerWhereCommandsInner(
   conversationId: string,
   currentUserId: string,
 ): Promise<Message[]> {
   const { data, error } = await supabase
     .from('messages')
-    .select(MSG_SELECT)
+    // 只取判定 where 所需列（此前 select('*') 12 列 × 200 条约 50KB/次）
+    .select('id, conversation_id, sender_id, content, content_type, created_at')
     .eq('conversation_id', conversationId)
     .neq('sender_id', currentUserId)
     .eq('content_type', 'text')
