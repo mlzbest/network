@@ -41,9 +41,6 @@ importers:
       '@tarojs/taro':
         specifier: 4.2.0
         version: 4.2.0(@tarojs/components@4.2.0(@tarojs/helper@4.2.0)(@types/react@18.3.27)(postcss@8.5.6)(rollup@3.29.5)(webpack@5.97.1(@swc/core@1.3.96)))(@tarojs/helper@4.2.0)(@tarojs/shared@4.2.0)(@types/react@18.3.27)(postcss@8.5.6)(rollup@3.29.5)(webpack@5.97.1(@swc/core@1.3.96))
-      '@tencent-ai/workbuddy-cloud-sdk':
-        specifier: 0.1.4-dev.ca27990.202610161713
-        version: 0.1.4-dev.ca27990.202610161713
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -4293,10 +4290,6 @@ packages:
       '@tarojs/runtime': 4.2.0
       postcss: ^8
       vite: ^4
-
-  '@tencent-ai/workbuddy-cloud-sdk@0.1.4-dev.ca27990.202610161713':
-    resolution: {integrity: sha512-HyrXFiilbYFxDGF5pvl1MhBYvE9QnK39uJjiiefX07k7ppl2UPKfl6KWaN9yIzD1DtAGycl3fXaYOzHmvlIMpg==}
-    engines: {node: '>=18'}
 
   '@tokenizer/inflate@0.2.7':
     resolution: {integrity: sha512-MADQgmZT1eKjp06jpI2yozxaU9uVs4GzzgSL+uEq7bVcJ9V1ZXQkeGNql1fsSI0gMy1vhvNTNbUqrx+pZfJVmg==}
@@ -15946,8 +15939,6 @@ snapshots:
       - terser
       - tsx
       - typescript
-
-  '@tencent-ai/workbuddy-cloud-sdk@0.1.4-dev.ca27990.202610161713': {}
 
   '@tokenizer/inflate@0.2.7':
     dependencies:
