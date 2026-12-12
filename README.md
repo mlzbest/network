@@ -53,5 +53,5 @@ revoked_tokens/email_change_codes 四表）→ 新前端 → 两份 migration。
 - 架构与已知坑见 `AGENTS.md`（页面 → store → `src/api/` → 后端，页面禁止直连 supabase client）。
 - `meoo-manifest.json` / `meoo-cloud-snapshot.json` 及同名隐藏副本不要删（Meoo 重新导入需要）。
 - CI：`.github/workflows/ci.yml` 跑前端 validate、deploy mock 测试、后端 typecheck、后端纯逻辑单元测试与 deno check（`backend/scripts/unit-tests.mts`，无需数据库/PGlite；smoke/e2e 需起服务+PGlite，不进 CI）。
-- `.npmrc` 里 `verifyStoreIntegrity` / `strictStorePkgContentCheck` 目前为 `false`（store 完整性校验关闭，供应链风险）：锁文件带 integrity 哈希且 CI 为 frozen-lockfile 全新 store，下载阶段仍校验；恢复步骤与未直接恢复的原因见 `.npmrc` 内注释，恢复前须在能跑 pnpm 的机器上清空 store 验证 install。
+- `.npmrc` 里 `verifyStoreIntegrity` / `strictStorePkgContentCheck` 已恢复为 `true`（2026-12-13 干净 store + frozen-lockfile 实测通过，npmmirror 哈希与锁文件一致）。
 - `functions/` 是 Supabase Edge Functions（Deno 运行时），`functions-cloud/` 为承载层函数：CI 已加 `deno check`（两处入口全查，2026-12-12 本机 deno 2.9.9 实测全绿）。
