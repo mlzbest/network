@@ -14,6 +14,10 @@ interface ProfileRow {
 }
 
 const PLACEHOLDER_SUFFIX = '@meoo.local';
+
+/** 用户不存在时做哑校验用的随机格式哈希（不对应任何真实口令），拉平登录时延防枚举。 */
+const DUMMY_PASSWORD_HASH =
+  'scrypt$c0f92127e63143f68a2fefa2520f7fba$0a6610c63601ef5d1fb3bfbbe0a605e5e2cb03baa3832a910f785de9674fe70abc683f85774af7ddf0fa9b74435c806c2c2afee3d10ccb1035948da7845303aa';
 const USERNAME_RE = /^[A-Za-z0-9_\u4e00-\u9fa5]{2,20}$/;
 
 function publicUser(p: ProfileRow) {
@@ -119,6 +123,41 @@ export async function authRouter(app: FastifyInstance) {
     }
     clearAttempts(loginKey);
     // 顺带刷新 last_login_at（非阻塞，失败不影响登录）
+    query('UPDATE profiles SET last_login_at = strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\') WHERE id = ?', [profile.id]).catch(() => {});
+    return reply.send({ data: issueSession(profile) });
+  });
+
+  // 用户名 + 密码登录（服务端完成，不把真实邮箱回给未登录客户端）。
+  // 前端占位邮箱 {username}@meoo.local 登录失败后的回落通道，与 legacy
+  // Edge Function 的 username-login action 同形状。防枚举：用户不存在 /
+  // 无密码（微信建号）/ 密码错误统一 401 同一文案，且不存在时也做一次
+  // 哑口令校验拉平时延；IP+username 双维度限流。
+  app.post('/api/auth/username-login', async (req, reply) => {
+    const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
+    if (!username || !password || !USERNAME_RE.test(username.trim())) {
+      return reply.code(400).send({ error: '账号和密码必填' });
+    }
+    const name = username.trim();
+    const ipKey = `username-login-ip:${req.ip}`;
+    const userKey = `username-login:${req.ip}:${name.toLowerCase()}`;
+    if (isRateLimited(ipKey, 30) || isRateLimited(userKey, 10)) {
+      return reply.code(429).send({ error: '登录失败次数过多，请 15 分钟后再试' });
+    }
+    const { rows } = await query<ProfileRow>(
+      'SELECT id, username, email, password_hash FROM profiles WHERE username = ? LIMIT 1',
+      [name],
+    );
+    const profile = rows[0] ?? null;
+    // 不存在/无密码时对哑哈希做同等 scrypt 校验，避免时延枚举
+    const ok = profile?.password_hash
+      ? await verifyPassword(password, profile.password_hash)
+      : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => false);
+    if (!profile || !ok) {
+      recordAttempt(ipKey, 15 * 60 * 1000);
+      recordAttempt(userKey, 15 * 60 * 1000);
+      return reply.code(401).send({ error: '账号或密码错误' });
+    }
+    clearAttempts(userKey);
     query('UPDATE profiles SET last_login_at = strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\') WHERE id = ?', [profile.id]).catch(() => {});
     return reply.send({ data: issueSession(profile) });
   });

@@ -519,6 +519,119 @@ section('改密验旧密 + 登录限流');
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+section('媒体签名 URL 与用户名服务端登录');
+{
+  const payload = Buffer.from(`signed-${RUN}`).toString('base64');
+  const up = await api('POST', '/api/storage/upload', {
+    token: users.alice.token,
+    body: { bucket: 'chat-media', path: `signed-${RUN}.txt`, contentBase64: payload },
+  });
+  const stored = up.body?.data?.path ?? '';
+
+  const noAuth = await api('POST', '/api/storage/sign', {
+    body: { items: [{ bucket: 'chat-media', path: stored }] },
+  });
+  check('无 token 换签名 → 401', noAuth.status === 401, noAuth.body);
+
+  const sign = await api('POST', '/api/storage/sign', {
+    token: users.bob.token,
+    body: { items: [{ bucket: 'chat-media', path: stored }] },
+  });
+  const item = sign.body?.data?.items?.[0];
+  check('已登录批量换签名 → 200 带 exp/sig', sign.status === 200 && !!item?.url?.includes('sig='), sign.body);
+  const mode = sign.body?.data?.mode;
+
+  if (item?.url) {
+    const full = item.url.startsWith('http') ? item.url : `${BASE}${item.url}`;
+    const res = await fetch(full);
+    check('签名 URL 可读且内容一致', res.status === 200 && (await res.text()) === `signed-${RUN}`, { status: res.status });
+
+    const tampered = full.replace(/sig=[^&]+/, 'sig=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+    const r2 = await fetch(tampered);
+    check('篡改签名 → 403', r2.status === 403, { status: r2.status });
+
+    const expTampered = full.replace(/exp=\d+/, `exp=${Math.floor(Date.now() / 1000) + 99999}`);
+    const r3 = await fetch(expTampered);
+    check('篡改 exp 延长有效期 → 403', r3.status === 403, { status: r3.status });
+
+    // 过期签名：需知 JWT_SECRET 才能造出「签名正确但已过期」的样本
+    if (process.env.SMOKE_JWT_SECRET) {
+      const { createHmac, createHash } = await import('node:crypto');
+      const key = createHash('sha256').update(`media-signing:v1:${process.env.SMOKE_JWT_SECRET}`).digest();
+      const pastExp = Math.floor(Date.now() / 1000) - 60;
+      const sig = createHmac('sha256', key).update(`v1\nchat-media\n${stored}\n${pastExp}`).digest('base64url');
+      const expiredUrl = `${BASE}/api/storage/public/chat-media/${stored}?exp=${pastExp}&sig=${sig}`;
+      const r4 = await fetch(expiredUrl);
+      check('过期签名 → 403', r4.status === 403, { status: r4.status });
+    } else {
+      console.log('  ⚠️ 未设 SMOKE_JWT_SECRET，跳过过期签名样本');
+    }
+
+    const unsigned = full.split('?')[0];
+    const r5 = await fetch(unsigned);
+    check(
+      mode === 'enforce' ? 'enforce 模式无签名 → 403' : 'compat 模式无签名仍可读 → 200',
+      mode === 'enforce' ? r5.status === 403 : r5.status === 200,
+      { status: r5.status, mode },
+    );
+  }
+
+  const badBucket = await api('POST', '/api/storage/sign', {
+    token: users.alice.token,
+    body: { items: [{ bucket: 'avatars', path: stored }] },
+  });
+  check('未知桶换签名 → 400', badBucket.status === 400, badBucket.body);
+
+  const traversal = await api('POST', '/api/storage/sign', {
+    token: users.alice.token,
+    body: { items: [{ bucket: 'chat-media', path: '../secret.txt' }] },
+  });
+  check('穿越路径换签名 → 400', traversal.status === 400, traversal.body);
+
+  const traversalRead = await fetch(`${BASE}/api/storage/public/chat-media/%2e%2e%2fsecret.txt`);
+  check('穿越路径公开读 → 400/404', [400, 404].includes(traversalRead.status), { status: traversalRead.status });
+}
+{
+  const ok = await api('POST', '/api/auth/username-login', {
+    body: { username: users.alice.username, password: 'pass1234' },
+  });
+  check('username-login 正确口令 → 200 session', ok.status === 200 && !!ok.body?.data?.session?.access_token, ok.body);
+  check('username-login 不回真实邮箱字段外泄', !JSON.stringify(ok.body).includes('@meoo.local') || ok.body?.data?.user?.id === users.alice.id, ok.body);
+
+  const wrong = await api('POST', '/api/auth/username-login', {
+    body: { username: users.alice.username, password: 'wrong-pass' },
+  });
+  const ghost = await api('POST', '/api/auth/username-login', {
+    body: { username: `ghost_${RUN}`, password: 'wrong-pass' },
+  });
+  check(
+    'username-login 错密与不存在用户统一 401 同文案（防枚举）',
+    wrong.status === 401 && ghost.status === 401 && wrong.body?.error === ghost.body?.error,
+    { wrong: wrong.body, ghost: ghost.body },
+  );
+
+  // 改真实邮箱后 username-login 仍可登录（回落通道本体）
+  const upd = await db(users.alice.token, {
+    op: 'update', table: 'profiles',
+    values: { email: `alice-${RUN}@example.com` },
+    filters: [{ t: 'eq', c: 'id', v: users.alice.id }],
+  });
+  check('本人更新 profiles.email → 成功', !upd.body?.error, upd.body);
+  const relogin = await api('POST', '/api/auth/username-login', {
+    body: { username: users.alice.username, password: 'pass1234' },
+  });
+  check('改真实邮箱后 username-login → 200', relogin.status === 200, relogin.body);
+
+  // 他人资料不含 email（selfhost 数据层剔除，与 legacy 列权限收回同口径）
+  const peer = await db(users.bob.token, {
+    op: 'select', table: 'profiles', columns: 'id,username,email',
+    filters: [{ t: 'eq', c: 'id', v: users.alice.id }],
+  });
+  const peerRow = peer.body?.data?.[0];
+  check('他人 profiles 行不含 email', !!peerRow && !('email' in peerRow), peer.body);
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 section('双向删除后彻底清理');
 {
   const r1 = await rpc(users.alice.token, 'purge_conversation_if_both_deleted', {

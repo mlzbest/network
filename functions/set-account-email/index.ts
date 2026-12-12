@@ -20,6 +20,7 @@
  * `functions/shared/password-recovery.ts`（shared/ 不是部署入口，仅被相对引用）。
  *
  * 路由判据（按请求体形态区分，互不冲突）：
+ *   - action='username-login' → 用户名+密码服务端登录（无登录态，见 shared/username-login.ts）
  *   - 含 token            → 重置密码·校验通道（无登录态）
  *   - 含 email 且无 Authorization → 重置密码·发信通道（无登录态）
  *   - 其余                → 原有的「修改登录邮箱」（必须有登录态）
@@ -38,6 +39,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { handlePasswordRecovery } from './shared/password-recovery.ts';
+import { handleUsernameLogin } from './shared/username-login.ts';
 
 const corsHeaders = {
   'Content-Type': 'application/json',
@@ -77,6 +79,13 @@ Deno.serve(async (req) => {
     // 都以 email 为入参，唯一可靠区别是：改邮箱的人已登录、找回密码的人登不进去。
     if (req.method === 'POST') {
       const probe = await req.clone().json().catch(() => ({}));
+      if ((probe as { action?: unknown }).action === 'username-login') {
+        const result = await handleUsernameLogin(req, requestId);
+        console.info(
+          `[${functionName}] username-login routed ${requestId} status=${result.status} durationMs=${Date.now() - startTime}`,
+        );
+        return json(result.body, result.status);
+      }
       const isRecoveryVerify = typeof (probe as { token?: unknown }).token === 'string'
         && String((probe as { token?: unknown }).token).trim() !== '';
       const isRecoverySend = typeof (probe as { email?: unknown }).email === 'string' && !token;

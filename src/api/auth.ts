@@ -1,6 +1,7 @@
 import type { User } from '@supabase/supabase-js';
 import Taro from '@tarojs/taro';
-import { projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey, supabaseUrl } from '@/supabase/client';
+import { isSelfhost, projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey, supabaseUrl } from '@/supabase/client';
+import { applySelfhostSession } from '@/supabase/selfhost-client';
 import { wxMpLogin } from '@/supabase/wx-mp-login';
 import { recordLastLogin, recordLogout, reportPresenceState } from '@/api/profiles';
 import { clearSecretEntry, markChatExit } from '@/lib/secret-entry';
@@ -121,7 +122,9 @@ async function trySignIn(email: string, password: string): Promise<{ data: any; 
  * auth.users.email 已变成真实邮箱，占位邮箱不再命中 → 会「明明密码没错却登不进去」。
  * 因此这里做两级回落：
  *   1) 先按 `{username}@meoo.local` 占位尝试（绝大多数未改邮箱的老账号一步命中）
- *   2) 失败则查该用户名对应账号保存的真实邮箱（profiles.email），再试一次
+ *   2) 失败则走服务端 username-login 通道：服务端按用户名定位账号并完成
+ *      登录，只回 session，真实邮箱明文不出服务端（旧实现未登录直查
+ *      profiles.email，已删除——那要求 email 列对客户端可读）。
  * 只有第二次仍失败才报「账号或密码错误」，避免暴露账号是否存在。
  */
 export async function signInWithUsername(username: string, password: string): Promise<void> {
@@ -143,16 +146,17 @@ export async function signInWithUsername(username: string, password: string): Pr
   const failMsg = first.error?.message || '账号或密码错误';
   console.warn('[auth] 占位邮箱登录未通过:', failMsg);
 
-  // 占位不命中：可能是用户已改真实邮箱。按 username 反查 profiles.email
-  const realEmail = await lookupSavedEmail(username);
-  if (realEmail && !isPlaceholderEmail(realEmail)) {
-    const second = await trySignIn(realEmail, password);
-    if (!second.error && second.data.session) {
-      logDbg('[auth] ✅ 真实邮箱回落登录成功, user:', second.data.user?.id);
-      return;
-    }
-    console.warn('[auth] 真实邮箱回落仍失败:', second.error?.message);
+  // 占位不命中：可能是用户已改真实邮箱。走服务端 username-login 通道，
+  // 服务端定位真实邮箱并完成登录，只回 session（email 不出服务端）。
+  const second = await serverUsernameLogin(username, password);
+  if (second.ok) {
+    logDbg('[auth] ✅ 服务端用户名回落登录成功');
+    return;
   }
+  if (second.rateLimited) {
+    throw new Error('登录失败次数过多，请 15 分钟后再试');
+  }
+  console.warn('[auth] 服务端用户名回落仍失败');
 
   // ⚠️ 这里**不再**把底层原文（形如 `Failed to fetch: https://xxx/auth/v1/token?... 状态码: 400`）
   // 拼进错误消息：它会把内部域名与接口路径暴露到 UI 上，用户也读不懂。
@@ -161,24 +165,61 @@ export async function signInWithUsername(username: string, password: string): Pr
 }
 
 /**
- * 按用户名查该账号在 profiles 里保存的登录邮箱。
- * profiles.username 有唯一约束且 RLS 允许所有人读，用于登录回落；查不到返回空串。
+ * 服务端「用户名 + 密码」登录回落（占位邮箱不命中时）。
+ *  - legacy：set-account-email Edge Function 的 username-login action，
+ *    服务端以 service_role 定位 auth 邮箱并代为 GoTrue 登录，回 session；
+ *    前端 setSession 落地（onAuthStateChange 随之触发，与正常登录同路）。
+ *  - selfhost：backend POST /api/auth/username-login，回同形状 session，
+ *    经 applySelfhostSession 写入适配器登录态。
+ * 两路都不把真实邮箱回给未登录客户端；失败统一收敛，防账号枚举。
+ * ⚠️ 部署顺序：必须先部署新 Edge Function / backend，再发本前端；
+ *    profiles.email 列权限收回的 migration 最后跑（见 migrations/）。
  */
-async function lookupSavedEmail(username: string): Promise<string> {
+async function serverUsernameLogin(
+  username: string,
+  password: string,
+): Promise<{ ok: boolean; rateLimited: boolean }> {
   try {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('email')
-      .eq('username', username)
-      .limit(1);
-    if (error) {
-      console.warn('[auth] 查询已保存邮箱失败:', error.message);
-      return '';
+    const res = await Taro.request<{
+      ok?: boolean;
+      data?: { session?: any };
+      session?: any;
+      error?: string;
+    }>({
+      url: isSelfhost
+        ? `${supabaseUrl}/api/auth/username-login`
+        : `${supabaseUrl}/functions/v1/set-account-email`,
+      method: 'POST',
+      header: {
+        'Content-Type': 'application/json',
+        ...(isSelfhost ? {} : { apikey: supabaseAnonKey, 'OneDay-App-Id': projectUrlId }),
+      },
+      data: { action: 'username-login', username, password },
+      timeout: 30000,
+    });
+    if (res.statusCode === 429) return { ok: false, rateLimited: true };
+    // legacy 形状 { ok, session }；selfhost 形状 { data: { session, user } }
+    const session = res.data?.session ?? res.data?.data?.session;
+    if (res.statusCode < 200 || res.statusCode >= 300 || !session?.access_token) {
+      return { ok: false, rateLimited: false };
     }
-    return (data?.[0]?.email as string) || '';
+    if (isSelfhost) {
+      applySelfhostSession({ access_token: session.access_token, user: session.user });
+      return { ok: true, rateLimited: false };
+    }
+    if (!session.refresh_token) return { ok: false, rateLimited: false };
+    const { error } = await supabase.auth.setSession({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+    });
+    if (error) {
+      console.warn('[auth] setSession 落地失败:', error.message);
+      return { ok: false, rateLimited: false };
+    }
+    return { ok: true, rateLimited: false };
   } catch (e) {
-    console.warn('[auth] 查询已保存邮箱异常:', e);
-    return '';
+    console.warn('[auth] 服务端用户名登录异常:', e);
+    return { ok: false, rateLimited: false };
   }
 }
 
@@ -289,7 +330,7 @@ export function getAccountEmail(user: User | null): string {
  * 修改登录邮箱：必须走 set-account-email Edge Function（改 auth.users.email 需要
  * service_role key，不能下发到小程序前端）。函数会用当前 access_token 校验身份，
  * 只允许改自己的账号，并把原占位邮箱留在 meta.placeholder_email 供老通道使用。
- * 成功后把新邮箱同步写 profiles.email —— 这是「用户名 + 密码」登录回落的唯一依据。
+ * 成功后把新邮箱同步写 profiles.email —— 找回密码按邮箱定位账号的依据（登录回落已改服务端通道，以 auth.users 为准）。
  */
 export async function updateEmail(newEmail: string): Promise<string> {
   const trimmed = newEmail.trim().toLowerCase();
@@ -322,7 +363,7 @@ export async function updateEmail(newEmail: string): Promise<string> {
   const saved = res.data?.email || trimmed;
   logDbg('[auth] ✅ 登录邮箱已更新:', saved);
 
-  // 双写 profiles.email：auth.users 侧已由函数改好，这里补一份给登录回落与展示
+  // 双写 profiles.email：auth.users 侧已由函数改好，这里补一份给找回密码定位与展示
   try {
     const { error: dbErr } = await supabase.from('profiles').update({ email: saved }).eq('id', uid);
     if (dbErr) console.warn('[auth] 邮箱已改但同步 profiles.email 失败（不影响登录）:', dbErr.message);
