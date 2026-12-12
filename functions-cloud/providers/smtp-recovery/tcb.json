@@ -11,7 +11,8 @@
     "RECOVERY_SMTP_PORT": "587",
     "RECOVERY_SMTP_USER": "",
     "RECOVERY_SMTP_PASS": "",
-    "RECOVERY_MAIL_FROM": ""
+    "RECOVERY_MAIL_FROM": "",
+    "RECOVERY_CODE_PEPPER": ""
   },
   "triggers": [
     {
@@ -19,7 +20,9 @@
       "type": "http",
       "config": {
         "auth": false,
-        "methods": ["POST"]
+        "methods": [
+          "POST"
+        ]
       }
     }
   ]

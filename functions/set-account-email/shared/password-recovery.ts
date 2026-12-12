@@ -77,12 +77,25 @@ async function sha256Hex(s: string): Promise<string> {
 
 /**
  * 找回验证码哈希（v2）：以服务端密钥为 pepper，存 `v2:<hex>`。
- * 6 位数字码无盐 sha256 一旦泄露可秒级离线还原；pepper 取
+ * 6 位数字码无盐 sha256 一旦泄露可秒级离线还原；pepper 默认取
  * SUPABASE_SERVICE_ROLE_KEY（仅服务端持有），无需新增环境变量。
+ * 若发信改走承载层 smtp-recovery（TCB，无 service_role），两侧须配同一
+ * RECOVERY_CODE_PEPPER 专用值，本函数优先用它——不要把 service_role 复制到 TCB。
  * 校验兼容旧版无盐哈希（过渡期存量验证码，TTL 仅 10 分钟）。
  */
 async function recoveryCodeHash(code: string): Promise<string> {
-  return `v2:${await sha256Hex(`recovery:v2:${SERVICE_ROLE_KEY}:${code}`)}`;
+  const pepper = (Deno.env.get('RECOVERY_CODE_PEPPER') || SERVICE_ROLE_KEY).trim();
+  return `v2:${await sha256Hex(`recovery:v2:${pepper}:${code}`)}`;
+}
+
+/** 无偏 6 位数字码：拒绝采样避免 % 1_000_000 的模偏差 */
+function randomRecoveryCode(): string {
+  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  const buf = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(buf);
+  } while (buf[0] >= limit);
+  return String(buf[0] % 1_000_000).padStart(6, '0');
 }
 
 async function recoveryCodeMatches(stored: string, code: string): Promise<boolean> {
@@ -376,6 +389,22 @@ async function findAccountByEmail(
   };
 }
 
+/** 发信失败回滚刚写入的哈希（带 hash 条件，避免误清并发新码）；best-effort */
+async function rollbackRecoveryHash(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  uid: string,
+  tokenHash: string,
+  requestId: string,
+): Promise<void> {
+  const { error } = await admin
+    .from('profiles')
+    .update({ recovery_token_hash: null, recovery_sent_at: null })
+    .eq('id', uid)
+    .eq('recovery_token_hash', tokenHash);
+  if (error) console.error(`[recovery] rollback failed ${requestId}: ${String(error.message)}`);
+}
+
 export interface RecoveryResult {
   status: number;
   body: Record<string, unknown>;
@@ -558,7 +587,7 @@ export async function handlePasswordRecovery(
   // graphql_public，既读不到 auth.one_time_tokens / auth.users.recovery_token（406 PGRST106），
   // 也就无法在 verify 通道复核它。改为自己签发 + 把 sha256 哈希存进 public.profiles，
   // 整条链路全部走 public schema。
-  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+  const code = randomRecoveryCode();
   const tokenHash = await recoveryCodeHash(code);
   const { error: saveErr } = await supabaseAdmin
     .from('profiles')
@@ -584,6 +613,7 @@ export async function handlePasswordRecovery(
     const builtinMsg = builtinErr instanceof Error ? builtinErr.message : String(builtinErr);
     if (!canUseExternal) {
       console.error(`[recovery] builtin unavailable, no external config ${requestId}: ${builtinMsg}`);
+      await rollbackRecoveryHash(supabaseAdmin, uid, tokenHash, requestId);
       return {
         status: 503,
         body: {
@@ -594,15 +624,20 @@ export async function handlePasswordRecovery(
     }
     console.warn(`[recovery] builtin failed, trying external ${requestId}: ${builtinMsg}`);
     const portRaw = Number(Deno.env.get('RECOVERY_SMTP_PORT') || 587);
-    await sendViaExternal({
-      to: email,
-      from: externalFrom!,
-      code,
-      host: externalHost!,
-      port: Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 587,
-      user: externalUser!,
-      pass: externalPass!,
-    });
+    try {
+      await sendViaExternal({
+        to: email,
+        from: externalFrom!,
+        code,
+        host: externalHost!,
+        port: Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 587,
+        user: externalUser!,
+        pass: externalPass!,
+      });
+    } catch (externalErr) {
+      await rollbackRecoveryHash(supabaseAdmin, uid, tokenHash, requestId);
+      throw externalErr;
+    }
     sentBy = 'external';
   }
 

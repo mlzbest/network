@@ -446,8 +446,11 @@ export async function resetPasswordWithCode(
 
   const res = await Taro.request<{ ok?: boolean; error?: string }>({
     // ⚠️ 不带 Authorization：校验通道同样在无登录态下运行，函数按 token 字段路由。
-    // Task #8/#9：优先走承载层 smtp-recovery（校验通道）；未配置承载层 URL 时回落旧 set-account-email 校验通道。
-    url: resolveCloudFnUrl('smtp-recovery', 'set-account-email'),
+    // 校验恒走 set-account-email（legacy Edge / selfhost 后端）：承载层 smtp-recovery
+    // 只有发信通道、没有校验实现（改密需 service_role，TCB 侧拿不到），
+    // 此前配了 VITE_CLOUD_FN_BASE_URL 时校验请求打到它只会得到 BAD_EMAIL。
+    // 发信走承载层时两侧须配同一 RECOVERY_CODE_PEPPER 且写同一 profiles 表，校验才对得上。
+    url: `${supabaseUrl}/functions/v1/set-account-email`,
     method: 'POST',
     header: {
       'Content-Type': 'application/json',

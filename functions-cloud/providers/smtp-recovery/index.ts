@@ -8,10 +8,17 @@
  * 流程：
  *   1. 按 email 反查 profiles（WorkBuddy Cloud SDK 的 database.from）
  *   2. 占位后缀（@meoo.local / @wx.local）直接拒绝
- *   3. 签发 6 位数字验证码，sha256 哈希写入 profiles.recovery_token_hash
+ *   3. 签发 6 位数字验证码，v2 pepper 哈希写入 profiles.recovery_token_hash
  *   4. SMTP 投递（外部 SMTP：RECOVERY_SMTP_HOST/PORT/USER/PASS）
  *
  * 安全约束：
+ *   - 验证码哈希 v2：`v2:sha256(recovery:v2:<pepper>:<code>)`，与
+ *     functions/set-account-email/shared/password-recovery.ts 同格式。pepper 优先
+ *     RECOVERY_CODE_PEPPER（与校验侧 Edge Function 配同一专用值时用它），未配则用
+ *     本环境已有的服务端密钥 RECOVERY_SMTP_PASS 派生；两者皆缺失时明确报错，
+ *     绝不静默降级为无盐哈希。校验侧兼容旧无盐哈希（存量码 TTL 仅 10 分钟）。
+ *     ⚠️ 若发信走本函数、校验走 Edge，两侧 pepper 必须同值：请在两侧都配
+ *     RECOVERY_CODE_PEPPER（不要把 service_role key 复制到 TCB）。
  *   - 收件邮箱脱敏后才进日志
  *   - 验证码 10 分钟有效（TOKEN_TTL_MS）
  *   - 三级限频：IP / 账号 / 校验（本函数只管前两级，校验通道在 cloudAuth.updateUser）
@@ -52,6 +59,19 @@ function isPlaceholderSuffix(email: string): boolean {
 async function sha256Hex(s: string): Promise<string> {
   const { createHash } = await import('node:crypto');
   return createHash('sha256').update(s).digest('hex');
+}
+
+/** pepper 来源：专用 RECOVERY_CODE_PEPPER 优先，其次已有服务端密钥 RECOVERY_SMTP_PASS */
+function recoveryPepper(): string {
+  return (process.env.RECOVERY_CODE_PEPPER || process.env.RECOVERY_SMTP_PASS || '').trim();
+}
+
+async function recoveryCodeHash(code: string): Promise<string> {
+  const pepper = recoveryPepper();
+  if (!pepper) {
+    throw new Error('找回码 pepper 未配置：需 RECOVERY_CODE_PEPPER 或 RECOVERY_SMTP_PASS');
+  }
+  return `v2:${await sha256Hex(`recovery:v2:${pepper}:${code}`)}`;
 }
 
 function allow(bucket: Map<string, number[]>, key: string, max: number): boolean {
@@ -283,6 +303,16 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
     };
   }
 
+  // pepper 缺失时在写哈希/发信前明确报错，绝不降级无盐（见文件头说明）
+  if (!recoveryPepper()) {
+    console.error(`[recovery-provider] pepper missing ${requestId}`);
+    return {
+      code: 'RESET_CONFIG_MISSING',
+      error: '重置密码邮件发送通道尚未就绪，请联系应用管理员补齐发信配置',
+      status: 503,
+    };
+  }
+
   // 限频（按 IP 维度；TCB 不暴露真实 IP，这里退化为按邮箱维度）
   if (!allow(accountHits, inputEmail, MAX_PER_ACCOUNT)) {
     return { error: '该账号请求过于频繁，请一分钟后再试', code: 'RATE_LIMITED', status: 429 };
@@ -319,10 +349,11 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
   const email = inputEmail;
   const username = String(profRow.username ?? '').trim();
 
-  // 签发 6 位数字验证码
-  const { randomBytes } = await import('node:crypto');
-  const code = String(randomBytes(2).readUInt16BE(0) % 1_000_000).padStart(6, '0');
-  const tokenHash = await sha256Hex(code);
+  // 签发 6 位数字验证码。必须用 randomInt 取满 0..999999：
+  // 旧写法 randomBytes(2) 只有 0..65535，验证码空间被砍到 6.5 万且高位恒为 0。
+  const { randomInt } = await import('node:crypto');
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const tokenHash = await recoveryCodeHash(code);
 
   const { error: saveErr } = await cloud.database
     .from('profiles')
@@ -339,6 +370,17 @@ export const mainHandler = async (event: Record<string, unknown>): Promise<Recov
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[recovery-provider] smtp failed ${requestId}: ${msg}`);
+    // 发信失败回滚刚写入的哈希（带 hash 条件，避免误清并发发出的新验证码），
+    // 否则库里留一枚用户永远收不到的码，还作废了上一枚仍有效的码。
+    try {
+      await cloud.database
+        .from('profiles')
+        .update({ recovery_token_hash: null, recovery_sent_at: null })
+        .eq('id', uid)
+        .eq('recovery_token_hash', tokenHash);
+    } catch (rollbackErr) {
+      console.error(`[recovery-provider] rollback failed ${requestId}: ${String(rollbackErr)}`);
+    }
     return {
       code: 'RESET_CONFIG_MISSING',
       error: '重置密码邮件发送通道尚未就绪，请联系应用管理员补齐发信配置',
