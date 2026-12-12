@@ -25,6 +25,7 @@ const { recoveryCodeHash, recoveryCodeMatches } = await import('../src/edge/reco
 const { signMedia, verifyMediaSignature, isKnownMediaBucket } = await import('../src/storage/signing.js');
 const { signToken, verifyToken } = await import('../src/auth/jwt.js');
 const { buildMailContent } = await import('../src/edge/mail-content.js');
+const { parseRangeHeader, resolveRange } = await import('../src/storage/range.js');
 
 let passed = 0;
 let failed = 0;
@@ -229,6 +230,20 @@ await check('改邮箱邮件主题与正文区分用途', () => {
   assert.ok(c.text.includes('123456'));
   const r = buildMailContent({ to: 'a@b.com', from: 'x@y.com', code: '123456', ttlMinutes: 10 });
   assert.ok(r.subject.includes('密码'));
+});
+
+console.log('storage Range 解析');
+await check('闭区间/开区间/后缀区间', () => {
+  assert.deepEqual(resolveRange(parseRangeHeader('bytes=0-99')!, 1000), { start: 0, end: 99 });
+  assert.deepEqual(resolveRange(parseRangeHeader('bytes=900-')!, 1000), { start: 900, end: 999 });
+  assert.deepEqual(resolveRange(parseRangeHeader('bytes=-100')!, 1000), { start: 900, end: 999 });
+  assert.deepEqual(resolveRange(parseRangeHeader('bytes=0-99999')!, 1000), { start: 0, end: 999 });
+});
+await check('不可满足/非法/多区间忽略', () => {
+  assert.equal(resolveRange(parseRangeHeader('bytes=1000-')!, 1000), null);
+  assert.equal(resolveRange(parseRangeHeader('bytes=50-40')!, 1000), null);
+  assert.equal(parseRangeHeader('bytes=0-1,5-6'), null);
+  assert.equal(parseRangeHeader(undefined), null);
 });
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);

@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, unlink, stat, open } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, normalize, resolve } from 'node:path';
@@ -6,10 +6,12 @@ import { env } from '../env.js';
 import {
   r2DeleteObject,
   r2GetObject,
+  r2HeadObject,
   r2PublicDirectUrl,
   r2PutObject,
   type R2Config,
 } from './r2.js';
+import { resolveRange, type RangeSpec } from './range.js';
 
 // 本地目录只在 STORAGE_DRIVER=local 时用到。惰性计算，避免 Cloudflare Workers
 // 在模块初始化阶段就调用 fileURLToPath(import.meta.url)（Worker 没有真实文件路径）。
@@ -107,6 +109,73 @@ export async function readObject(
     return { buffer, contentType: null, error: null };
   } catch (e: any) {
     return { buffer: null, contentType: null, error: e };
+  }
+}
+
+export interface RangeReadResult {
+  buffer: Buffer | null;
+  total: number;
+  start: number;
+  end: number;
+  /** 区间不可满足（调用方回 416） */
+  notSatisfiable: boolean;
+  error: Error | null;
+}
+
+/**
+ * 按 Range 区间读：本地只读切片（不整文件进内存），R2 用 Range 头让
+ * 对象存储只回区间字节。spec 为 null 时等价整文件读（start=0,end=total-1）。
+ */
+export async function readObjectRange(
+  bucket: string,
+  path: string,
+  spec: RangeSpec | null,
+): Promise<RangeReadResult> {
+  const fail = (error: Error): RangeReadResult =>
+    ({ buffer: null, total: 0, start: 0, end: -1, notSatisfiable: false, error });
+  if (r2Config) {
+    const key = `${bucket}/${normalize(path).replace(/\\/g, '/').replace(/^\/+/, '')}`;
+    const head = await r2HeadObject(r2Config, key);
+    if (head.error || head.size === null) return fail(head.error ?? new Error('文件不存在'));
+    const total = head.size;
+    if (!spec) {
+      const res = await r2GetObject(r2Config, key);
+      return res.buffer
+        ? { buffer: res.buffer, total, start: 0, end: total - 1, notSatisfiable: false, error: null }
+        : fail(res.error ?? new Error('文件不存在'));
+    }
+    const resolved = resolveRange(spec, total);
+    if (!resolved) {
+      return { buffer: null, total, start: 0, end: -1, notSatisfiable: true, error: null };
+    }
+    const res = await r2GetObject(r2Config, key, `bytes=${resolved.start}-${resolved.end}`);
+    return res.buffer
+      ? { buffer: res.buffer, total, ...resolved, notSatisfiable: false, error: null }
+      : fail(res.error ?? new Error('文件不存在'));
+  }
+  const full = safePath(bucket, path);
+  if (!full || !existsSync(full)) return fail(new Error('文件不存在'));
+  try {
+    const total = (await stat(full)).size;
+    if (!spec) {
+      const buffer = await readFile(full);
+      return { buffer, total, start: 0, end: total - 1, notSatisfiable: false, error: null };
+    }
+    const resolved = resolveRange(spec, total);
+    if (!resolved) {
+      return { buffer: null, total, start: 0, end: -1, notSatisfiable: true, error: null };
+    }
+    const length = resolved.end - resolved.start + 1;
+    const buffer = Buffer.alloc(length);
+    const fh = await open(full, 'r');
+    try {
+      await fh.read(buffer, 0, length, resolved.start);
+    } finally {
+      await fh.close();
+    }
+    return { buffer, total, ...resolved, notSatisfiable: false, error: null };
+  } catch (e: any) {
+    return fail(e);
   }
 }
 

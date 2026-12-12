@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../auth/guard.js';
-import { uploadObject, readObject, removeObject, publicUrl, proxyPublicUrl } from '../storage/index.js';
+import { uploadObject, readObjectRange, removeObject, publicUrl, proxyPublicUrl } from '../storage/index.js';
+import { parseRangeHeader } from '../storage/range.js';
 import {
   isKnownMediaBucket,
   mediaSigningMode,
@@ -173,7 +174,17 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
       }
       console.warn(`[storage] unsigned public read bucket=${bucket} (compat mode)`);
     }
-    const { buffer, error } = await readObject(bucket, clean);
+    // Range 分段读（语音拖动/大文件断点续传）：签名校验在前，区间在后
+    const rangeSpec = parseRangeHeader(
+      typeof req.headers.range === 'string' ? req.headers.range : undefined,
+    );
+    const ranged = await readObjectRange(bucket, clean, rangeSpec);
+    if (ranged.notSatisfiable) {
+      reply.header('Content-Range', `bytes */${ranged.total}`);
+      reply.header('Accept-Ranges', 'bytes');
+      return reply.code(416).send({ error: '请求区间不可满足' });
+    }
+    const { buffer, error } = ranged;
     if (error || !buffer) return reply.code(404).send({ error: '文件不存在' });
     // 不回放存储侧/客户端声明的类型，只按扩展名白名单出类型
     reply.header('Content-Type', EXT_MIME[extOf(clean)] || 'application/octet-stream');
@@ -185,6 +196,12 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
       reply.header('Cache-Control', `private, max-age=${Math.min(3600, remain)}`);
     } else {
       reply.header('Cache-Control', 'public, max-age=3600');
+    }
+    reply.header('Accept-Ranges', 'bytes');
+    reply.header('Content-Length', String(buffer.length));
+    if (rangeSpec) {
+      reply.header('Content-Range', `bytes ${ranged.start}-${ranged.end}/${ranged.total}`);
+      return reply.code(206).send(buffer);
     }
     return reply.send(buffer);
   });

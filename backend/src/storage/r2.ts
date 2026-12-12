@@ -64,7 +64,7 @@ interface SignedRequest {
 /** 生成一次带 SigV4 签名的请求。导出以便测试独立复算校验。 */
 export function signRequest(
   cfg: R2Config,
-  method: 'PUT' | 'GET' | 'DELETE',
+  method: 'PUT' | 'GET' | 'DELETE' | 'HEAD',
   rawKey: string,
   body: Buffer,
   contentType?: string,
@@ -133,12 +133,14 @@ export function signRequest(
 
 async function send(
   cfg: R2Config,
-  method: 'PUT' | 'GET' | 'DELETE',
+  method: 'PUT' | 'GET' | 'DELETE' | 'HEAD',
   key: string,
   body: Buffer = Buffer.alloc(0),
   contentType?: string,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   const { url, headers } = signRequest(cfg, method, key, body, contentType);
+  Object.assign(headers, extraHeaders ?? {});
   let res: Response;
   try {
     res = await fetch(url, {
@@ -174,13 +176,38 @@ export async function r2PutObject(
 export async function r2GetObject(
   cfg: R2Config,
   key: string,
-): Promise<{ buffer: Buffer | null; contentType: string | null; error: Error | null }> {
+  rangeHeader?: string,
+): Promise<{
+  buffer: Buffer | null;
+  contentType: string | null;
+  contentRange: string | null;
+  error: Error | null;
+}> {
   try {
-    const res = await send(cfg, 'GET', key);
+    const res = await send(cfg, 'GET', key, Buffer.alloc(0), undefined,
+      rangeHeader ? { Range: rangeHeader } : undefined);
     const buffer = Buffer.from(await res.arrayBuffer());
-    return { buffer, contentType: res.headers.get('content-type'), error: null };
+    return {
+      buffer,
+      contentType: res.headers.get('content-type'),
+      contentRange: res.headers.get('content-range'),
+      error: null,
+    };
   } catch (e: any) {
-    return { buffer: null, contentType: null, error: e instanceof Error ? e : new Error(String(e)) };
+    return { buffer: null, contentType: null, contentRange: null, error: e instanceof Error ? e : new Error(String(e)) };
+  }
+}
+
+export async function r2HeadObject(
+  cfg: R2Config,
+  key: string,
+): Promise<{ size: number | null; error: Error | null }> {
+  try {
+    const res = await send(cfg, 'HEAD', key);
+    const len = Number(res.headers.get('content-length'));
+    return { size: Number.isFinite(len) ? len : null, error: null };
+  } catch (e: any) {
+    return { size: null, error: e instanceof Error ? e : new Error(String(e)) };
   }
 }
 
