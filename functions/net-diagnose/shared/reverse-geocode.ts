@@ -59,6 +59,127 @@ interface AmapRegeoResponse {
   };
 }
 
+// ---------- SSRF 拦截 + 进程内限流（与双份实现同步，改一处须改另一处）----------
+// 拦截层级：① 主机名/字面量（URL 归一化可识别十进制/十六进制/八进制 IP 写法）
+// ② DNS 解析后 A/AAAA 任一落私网/保留段即拒（防 rebinding；解析失败/无记录时
+//    放行给 runner 如实报失败——fetch 二次解析的 TOCTOU 残余风险靠重定向逐跳
+//    复检 + 解析缓存缩短窗口，无法在 fetch API 层彻底消除，如实标注）
+// ③ 重定向逐跳复检（guardedFetch），防公网地址 302 跳内网。
+// 限流为进程内滑动窗口：多实例/冷启动即清零，只是防滥用闸门，不是风控方案；
+// ping 页未登录入口保留可用，只按 IP 限频、不要求登录。
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const host = ip.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b, c] = [Number(v4[1]), Number(v4[2]), Number(v4[3])];
+    if ([a, b, c, Number(v4[4])].some((n) => n > 255)) return true;
+    return a === 0 || a === 10 || a === 127
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 192 && b === 0 && c === 0)
+      || (a === 192 && b === 0 && c === 2)
+      || (a === 198 && b === 51 && c === 100)
+      || (a === 203 && b === 0 && c === 113)
+      || a >= 224;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    const mapped = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) return isPrivateOrReservedIp(mapped[1]);
+    // URL 归一化会把 ::ffff:127.0.0.1 写成 ::ffff:7f00:1，须按十六进制段解码再判
+    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateOrReservedIp(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    const first = parseInt(host.split(':')[0] || '0', 16);
+    if (Number.isNaN(first)) return true;
+    // fe80::/10 链路本地、fc00::/7 唯一本地、ff00::/8 组播、2001:db8::/32 文档段
+    return (first & 0xffc0) === 0xfe80 || (first & 0xfe00) === 0xfc00
+      || (first & 0xff00) === 0xff00 || host.startsWith('2001:db8:') || host === '2001:db8::';
+  }
+  return false;
+}
+
+function isIpLiteral(host: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
+}
+
+/** 把任意输入（URL / host:port / [v6]:port / 裸 v6 / 异形 IP）归一化为 hostname */
+function normalizeHostname(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  try {
+    const u = new URL(v.includes('://') ? v : `http://${v}`);
+    return u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  } catch {
+    return v.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  }
+}
+
+function isBlockedHostname(raw: string): boolean {
+  const host = normalizeHostname(raw);
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
+    || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
+  if (isIpLiteral(host)) return isPrivateOrReservedIp(host);
+  // 无点单标签名只可能是内网主机名（如 metadata、router），公网诊断用不到
+  if (!host.includes('.')) return true;
+  return false;
+}
+
+async function resolveHostIps(host: string): Promise<string[]> {
+  const [a, aaaa] = await Promise.all([
+    Deno.resolveDns(host, 'A').catch(() => [] as string[]),
+    Deno.resolveDns(host, 'AAAA').catch(() => [] as string[]),
+  ]);
+  return [...a, ...aaaa];
+}
+
+const resolvedCheckCache = new Map<string, { at: number; blocked: boolean }>();
+
+/** DNS rebinding 防护：解析后任一 A/AAAA 落私网/保留段即拦截（结果缓存 60s） */
+async function resolvesToBlocked(hostname: string): Promise<boolean> {
+  const host = normalizeHostname(hostname);
+  if (isBlockedHostname(host)) return true;
+  if (isIpLiteral(host)) return false;
+  const hit = resolvedCheckCache.get(host);
+  if (hit && Date.now() - hit.at < 60_000) return hit.blocked;
+  let blocked = false;
+  try {
+    // 解析本身设 3s 上限，避免 DNS 挂死拖垮整个请求（超时按未解析处理）
+    const ips = await Promise.race([
+      resolveHostIps(host),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+    ]);
+    blocked = ips.some((ip) => isPrivateOrReservedIp(ip));
+  } catch {
+    blocked = false; // 解析不可用时只做字面量+主机名拦截（见上方局限标注）
+  }
+  if (resolvedCheckCache.size > 1000) resolvedCheckCache.clear();
+  resolvedCheckCache.set(host, { at: Date.now(), blocked });
+  return blocked;
+}
+
+const rateHits = new Map<string, number[]>();
+
+/** 进程内滑动窗口限流：命中记录并返回 true（多实例不共享，见上方标注） */
+function allowRate(key: string, max: number, windowMs = 60_000): boolean {
+  const now = Date.now();
+  if (rateHits.size > 10_000) rateHits.clear();
+  const list = (rateHits.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (list.length >= max) {
+    rateHits.set(key, list);
+    return false;
+  }
+  list.push(now);
+  rateHits.set(key, list);
+  return true;
+}
+
 const AMAP_REVERSE_URL = 'https://restapi.amap.com/v3/geocode/regeo';
 const REQUEST_TIMEOUT_MS = 6000;
 
@@ -118,6 +239,18 @@ export async function handleReverseGeocode(req: Request, requestId: string): Pro
     }
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       return json({ error: '坐标超出合法范围' }, 400);
+    }
+
+    // 限流（进程内，与承载层版同口径）：消耗高德配额，按 IP 限频，不要求登录
+    const clientIp = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown')
+      .split(',')[0].trim() || 'unknown';
+    if (!allowRate(`geocode:ip:${clientIp}`, clientIp === 'unknown' ? 600 : 60)) {
+      return json({ error: '地图服务请求过于频繁，请稍后再试' }, 429);
+    }
+    // 上游固定高德域名；解析后私网校验防 DNS 污染/rebinding（与承载层版一致）
+    if (await resolvesToBlocked(new URL(AMAP_REVERSE_URL).hostname)) {
+      console.error(`[reverse-geocode] ${requestId} upstream resolves to blocked host`);
+      return json({ error: '地图服务配置异常' }, 502);
     }
 
     const key = Deno.env.get('AMAP_WEB_KEY');

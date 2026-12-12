@@ -51,7 +51,7 @@ export async function transcribeVoice(mediaUrl: string): Promise<string> {
   const session = (await supabase.auth.getSession()).data.session;
   const token = session?.access_token || supabaseAnonKey;
 
-  let res: Taro.request.SuccessCallbackResult<{ text?: string; error?: string }>;
+  let res: Taro.request.SuccessCallbackResult<{ text?: string; error?: string; status?: number }>;
   try {
     res = await Taro.request({
       url: FUNCTION_URL,
@@ -72,8 +72,9 @@ export async function transcribeVoice(mediaUrl: string): Promise<string> {
     throw new Error(/timeout/i.test(errMsg) ? '识别超时了，请重试' : '网络不太顺畅，识别失败，请重试');
   }
 
-  const status = res.statusCode;
   const payload = res.data ?? {};
+  // 承载层 TCB 网关恒回 200、业务状态在 payload.status；Edge 回落用真实 HTTP 状态码
+  const status = typeof payload.status === 'number' ? payload.status : res.statusCode;
   if (status < 200 || status >= 300) {
     console.warn(`[asr] ⚠️ 识别未成功 status=${status} error=${String(payload.error ?? '')}`);
     throw new Error(toFriendlyMessage(status, typeof payload.error === 'string' ? payload.error : undefined));

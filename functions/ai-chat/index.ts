@@ -17,7 +17,6 @@ const BAIDU_TOKEN_URL = 'https://aip.baidubce.com/oauth/2.0/token';
 const BAIDU_ASR_URL = 'https://vop.baidu.com/server_api';
 
 // 本项目存储桶公开路径标记（audioUrl 归属校验用）
-const BUCKET_MARKER = '/storage/v1/object/public/';
 
 const ALLOWED_HOST_SUFFIXES = [
   'deepseek.com',
@@ -56,6 +55,175 @@ function jsonError(message: string, status: number): Response {
   });
 }
 
+// ---------- SSRF 拦截 + 进程内限流（与双份实现同步，改一处须改另一处）----------
+// 拦截层级：① 主机名/字面量（URL 归一化可识别十进制/十六进制/八进制 IP 写法）
+// ② DNS 解析后 A/AAAA 任一落私网/保留段即拒（防 rebinding；解析失败/无记录时
+//    放行给 runner 如实报失败——fetch 二次解析的 TOCTOU 残余风险靠重定向逐跳
+//    复检 + 解析缓存缩短窗口，无法在 fetch API 层彻底消除，如实标注）
+// ③ 重定向逐跳复检（guardedFetch），防公网地址 302 跳内网。
+// 限流为进程内滑动窗口：多实例/冷启动即清零，只是防滥用闸门，不是风控方案；
+// ping 页未登录入口保留可用，只按 IP 限频、不要求登录。
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const host = ip.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b, c] = [Number(v4[1]), Number(v4[2]), Number(v4[3])];
+    if ([a, b, c, Number(v4[4])].some((n) => n > 255)) return true;
+    return a === 0 || a === 10 || a === 127
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 192 && b === 0 && c === 0)
+      || (a === 192 && b === 0 && c === 2)
+      || (a === 198 && b === 51 && c === 100)
+      || (a === 203 && b === 0 && c === 113)
+      || a >= 224;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    const mapped = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) return isPrivateOrReservedIp(mapped[1]);
+    // URL 归一化会把 ::ffff:127.0.0.1 写成 ::ffff:7f00:1，须按十六进制段解码再判
+    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateOrReservedIp(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    const first = parseInt(host.split(':')[0] || '0', 16);
+    if (Number.isNaN(first)) return true;
+    // fe80::/10 链路本地、fc00::/7 唯一本地、ff00::/8 组播、2001:db8::/32 文档段
+    return (first & 0xffc0) === 0xfe80 || (first & 0xfe00) === 0xfc00
+      || (first & 0xff00) === 0xff00 || host.startsWith('2001:db8:') || host === '2001:db8::';
+  }
+  return false;
+}
+
+function isIpLiteral(host: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
+}
+
+/** 把任意输入（URL / host:port / [v6]:port / 裸 v6 / 异形 IP）归一化为 hostname */
+function normalizeHostname(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  try {
+    const u = new URL(v.includes('://') ? v : `http://${v}`);
+    return u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  } catch {
+    return v.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  }
+}
+
+function isBlockedHostname(raw: string): boolean {
+  const host = normalizeHostname(raw);
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
+    || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
+  if (isIpLiteral(host)) return isPrivateOrReservedIp(host);
+  // 无点单标签名只可能是内网主机名（如 metadata、router），公网诊断用不到
+  if (!host.includes('.')) return true;
+  return false;
+}
+
+async function resolveHostIps(host: string): Promise<string[]> {
+  const [a, aaaa] = await Promise.all([
+    Deno.resolveDns(host, 'A').catch(() => [] as string[]),
+    Deno.resolveDns(host, 'AAAA').catch(() => [] as string[]),
+  ]);
+  return [...a, ...aaaa];
+}
+
+const resolvedCheckCache = new Map<string, { at: number; blocked: boolean }>();
+
+/** DNS rebinding 防护：解析后任一 A/AAAA 落私网/保留段即拦截（结果缓存 60s） */
+async function resolvesToBlocked(hostname: string): Promise<boolean> {
+  const host = normalizeHostname(hostname);
+  if (isBlockedHostname(host)) return true;
+  if (isIpLiteral(host)) return false;
+  const hit = resolvedCheckCache.get(host);
+  if (hit && Date.now() - hit.at < 60_000) return hit.blocked;
+  let blocked = false;
+  try {
+    // 解析本身设 3s 上限，避免 DNS 挂死拖垮整个请求（超时按未解析处理）
+    const ips = await Promise.race([
+      resolveHostIps(host),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+    ]);
+    blocked = ips.some((ip) => isPrivateOrReservedIp(ip));
+  } catch {
+    blocked = false; // 解析不可用时只做字面量+主机名拦截（见上方局限标注）
+  }
+  if (resolvedCheckCache.size > 1000) resolvedCheckCache.clear();
+  resolvedCheckCache.set(host, { at: Date.now(), blocked });
+  return blocked;
+}
+
+/** 带重定向逐跳复检的 fetch（仅供用户指定目标的探测使用） */
+async function guardedFetch(
+  url: string,
+  init: RequestInit = {},
+): Promise<{ response: Response; finalUrl: string }> {
+  let current = url;
+  for (let hop = 0; hop <= 5; hop++) {
+    const u = new URL(current);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      throw new Error('不允许的协议');
+    }
+    if (await resolvesToBlocked(u.hostname)) {
+      throw new Error('不允许探测内网/保留地址');
+    }
+    const res = await fetch(current, { ...init, redirect: 'manual' });
+    const location = res.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(res.status) || !location) {
+      return { response: res, finalUrl: current };
+    }
+    try { await res.body?.cancel(); } catch { /* 忽略 */ }
+    current = new URL(location, current).toString();
+  }
+  throw new Error('重定向次数过多');
+}
+
+const rateHits = new Map<string, number[]>();
+
+/** 进程内滑动窗口限流：命中记录并返回 true（多实例不共享，见上方标注） */
+function allowRate(key: string, max: number, windowMs = 60_000): boolean {
+  const now = Date.now();
+  if (rateHits.size > 10_000) rateHits.clear();
+  const list = (rateHits.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (list.length >= max) {
+    rateHits.set(key, list);
+    return false;
+  }
+  list.push(now);
+  rateHits.set(key, list);
+  return true;
+}
+
+/** 流式读取并封顶字节数，防目标返回超大响应打爆函数内存 */
+async function readCapped(res: Response, maxBytes: number): Promise<ArrayBuffer> {
+  if (!res.body) return res.arrayBuffer();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total <= maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  try { await reader.cancel(); } catch { /* 忽略 */ }
+  const out = new Uint8Array(Math.min(total, maxBytes));
+  let offset = 0;
+  for (const c of chunks) {
+    if (offset >= out.byteLength) break;
+    out.set(c.subarray(0, out.byteLength - offset), offset);
+    offset += c.byteLength;
+  }
+  return out.buffer;
+}
+
 /**
  * 语音识别专用基址校验：在通用 https + 拒裸 IP/内网的基础上，
  * 白名单 = 通用模型服务商后缀 ∪ ASR 专属厂商后缀（dashscope.aliyuncs.com 已被 'aliyuncs.com' 覆盖）。
@@ -71,7 +239,7 @@ function validateAsrBaseUrl(raw: unknown): string | null {
   if (u.protocol !== 'https:') return null;
   if (u.username || u.password) return null;
   const host = u.hostname.toLowerCase();
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host === 'localhost' || host.endsWith('.local')) return null;
+  if (isBlockedHostname(host)) return null;
   const allowed = [...ALLOWED_HOST_SUFFIXES, ...ASR_EXTRA_HOST_SUFFIXES].some(
     (s) => host === s || host.endsWith(`.${s}`),
   );
@@ -98,9 +266,15 @@ function validateAsrBaseUrl(raw: unknown): string | null {
  * ② `https://mp-api.meoo.host/mp-api/{小程序appId}/storage/v1/object/public/...` —— **微信小程序端
  *    supabase-wechat-js 实际落库的 media_url**（日志证据：messages.media_url 全是这个形态）。
  * 只列 ① 会让小程序里所有语音「转文字」必然 400。meoo.host 是平台自有域，仍要求命中
- * BUCKET_MARKER + 桶名白名单，不构成开放代理。
+ * public 路径标记 + 桶名白名单，不构成开放代理。
  */
-const OWNED_STORAGE_SUFFIXES = ['.database.meoo.xyz', '.supabase.co', '.supabase.in', '.meoo.host'];
+// 双份同步：legacy 存储（meoo/supabase）与承载层存储（WorkBuddy）后缀并集，
+// 仍要求命中 chat-media 桶 public 路径，不构成开放代理。
+const OWNED_STORAGE_SUFFIXES = [
+  '.database.meoo.xyz', '.supabase.co', '.supabase.in', '.meoo.host',
+  '.cloud.workbuddy.link', '.workbuddy.cn',
+];
+const BUCKET_MARKERS = ['/storage/v1/object/public/', '/storage/object/public/'];
 /** 本应用真正存放聊天媒体的桶（语音消息只可能来自 chat-media） */
 const ALLOWED_BUCKETS = ['chat-media'];
 
@@ -114,10 +288,11 @@ function validateAudioUrl(raw: unknown): string | null {
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
   const host = u.hostname.toLowerCase();
+  if (isBlockedHostname(host)) return null;
   if (!OWNED_STORAGE_SUFFIXES.some((s) => host.endsWith(s))) return null;
-  const markerIdx = u.pathname.indexOf(BUCKET_MARKER);
-  if (markerIdx < 0) return null;
-  const bucket = u.pathname.slice(markerIdx + BUCKET_MARKER.length).split('/')[0];
+  const marker = BUCKET_MARKERS.find((m) => u.pathname.includes(m));
+  if (!marker) return null;
+  const bucket = u.pathname.slice(u.pathname.indexOf(marker) + marker.length).split('/')[0];
   if (!bucket || !ALLOWED_BUCKETS.includes(bucket)) return null;
   return u.toString();
 }
@@ -280,6 +455,16 @@ async function handleAsr(body: any, requestId: string, startTime: number): Promi
   // 存储地址下载：**优先公网地址**。日志实测证据：内网网关（SUPABASE_URL）对 public 桶对象
   // 回 401——Edge Function 匿名 fetch 带不上任何凭证，内网那条路走不通；公网 mp-api.meoo.host
   // 才是真正取到音频的路径。保留内网作兜底只是给「公网偶发抖动」多一次机会，顺序不能反。
+  // DNS rebinding 防护：音频域名与 ASR 基址解析到私网即拒（百度固定域名同检）
+  if (await resolvesToBlocked(new URL(audioUrl).hostname)) {
+    return jsonError('音频地址不合法：仅支持识别本应用聊天中已发送的语音', 400);
+  }
+  const upstreamHost = useBaidu ? new URL(BAIDU_ASR_URL).hostname : new URL(baseUrl as string).hostname;
+  if (await resolvesToBlocked(upstreamHost)) {
+    console.error(`[ai-chat] asr upstream resolves to blocked host ${requestId}`);
+    return jsonError('语音识别服务配置异常，暂时无法转文字', 503);
+  }
+
   const MAX_BYTES = 8 * 1024 * 1024;
   const internalUrl = rewriteToInternalStorageUrl(audioUrl);
   const candidates = internalUrl && internalUrl !== audioUrl ? [audioUrl, internalUrl] : [audioUrl];
@@ -289,7 +474,10 @@ async function handleAsr(body: any, requestId: string, startTime: number): Promi
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const dl = await fetch(candidates[i], { signal: controller.signal });
+      // 公网候选走重定向逐跳复检；内网兜底地址是平台内网、按设计豁免
+      const dl = i === 0
+        ? (await guardedFetch(candidates[i], { signal: controller.signal })).response
+        : await fetch(candidates[i], { signal: controller.signal });
       if (!dl.ok) {
         lastDlError = `status=${dl.status}`;
         console.warn(`[ai-chat] asr audio download attempt ${i + 1} failed ${requestId} ${lastDlError}`);
@@ -312,7 +500,7 @@ async function handleAsr(body: any, requestId: string, startTime: number): Promi
         );
         continue;
       }
-      audioBuf = await dl.arrayBuffer();
+      audioBuf = await readCapped(dl, MAX_BYTES + 1);
       console.info(
         `[ai-chat] asr audio downloaded ${requestId} via=${i === 0 ? 'primary' : 'fallback'} attempt=${i + 1} ctype=${ctype || '(none)'} bytes=${audioBuf.byteLength}`,
       );
@@ -439,6 +627,13 @@ Deno.serve(async (req) => {
 
   try {
     if (req.method !== 'POST') return jsonError('Method Not Allowed', 405);
+
+    // 限流（进程内）：ASR 消耗第三方配额，按 IP 限频；取不到 IP 时共享桶放宽
+    const clientIp = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'unknown')
+      .split(',')[0].trim() || 'unknown';
+    if (!allowRate(`asr:ip:${clientIp}`, clientIp === 'unknown' ? 600 : 60)) {
+      return jsonError('识别请求太频繁，稍等一会儿再试', 429);
+    }
 
     const body = await req.json().catch(() => null);
     // 唯一通道：语音识别。判据 body.asr === true（与承载层 asr 函数同契约）。

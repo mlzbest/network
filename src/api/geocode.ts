@@ -9,7 +9,7 @@ import { logDbg, logWarn } from '@/lib/logger';
  * 高德 Web 服务 Key 一旦打进小程序包，任何人反编译都能拿到并盗刷配额。
  * Key 只存在云函数 Secret（`AMAP_WEB_KEY`）里，前端只发坐标。
  *
- * ⚠️ Task #8/#9 切换：优先走 `VITE_CLOUD_FN_BASE_URL + /reverse-geo`（TCB 承载层独立函数）；
+ * ⚠️ Task #8/#9 切换：优先走 `VITE_CLOUD_FN_BASE_URL + /reverse-geocode`（TCB 承载层独立函数）；
  *    未配置承载层 URL 时回落旧的 `supabaseUrl + /functions/v1/net-diagnose`（geocode-reverse 分支）。
  *    承载层里这是独立函数（不再靠 action 路由），请求体仍带 action 字段以便回落时旧函数识别。
  *
@@ -55,7 +55,7 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
   let res: Taro.request.SuccessCallbackResult<Record<string, unknown>>;
   try {
     res = await Taro.request({
-      url: resolveCloudFnUrl('reverse-geo', 'net-diagnose'),
+      url: resolveCloudFnUrl('reverse-geocode', 'net-diagnose'),
       method: 'POST',
       header: {
         'Content-Type': 'application/json',
@@ -63,7 +63,7 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
         apikey: supabaseAnonKey,
         'OneDay-App-Id': projectUrlId,
       },
-      // 承载层 reverse-geo 独立函数不读 action，但保留该字段让回落的旧 net-diagnose 仍能识别
+      // 承载层 reverse-geocode 独立函数不读 action，但保留该字段让回落的旧 net-diagnose 仍能识别
       data: { action: 'geocode-reverse', lat, lng },
       timeout: 15000,
     });
@@ -73,18 +73,20 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
     throw new GeocodeError('unreachable', '地图服务不可达');
   }
 
-  const body = (res.data ?? {}) as { ok?: boolean; name?: string; address?: string; error?: string };
-  if (res.statusCode === 501) {
+  const body = (res.data ?? {}) as { ok?: boolean; name?: string; address?: string; error?: string; status?: number };
+  // 承载层 TCB 网关恒回 200、业务状态在 body.status；Edge 回落用真实 HTTP 状态码
+  const effectiveStatus = typeof body.status === 'number' ? body.status : res.statusCode;
+  if (effectiveStatus === 501) {
     // 501 = 云函数里没配 AMAP_WEB_KEY。这是「能力未配置」，不是「解析失败」。
     logWarn('[geocode] 云函数未配置 AMAP_WEB_KEY，逆地理不可用');
     throw new GeocodeError('not-configured', body.error || '未配置地图服务密钥');
   }
-  if (res.statusCode < 200 || res.statusCode >= 300 || body.error) {
-    if (res.statusCode === 404 || res.statusCode === 401) {
+  if (effectiveStatus < 200 || effectiveStatus >= 300 || body.error) {
+    if (effectiveStatus === 404 || effectiveStatus === 401) {
       logWarn(`[geocode] ⛔ net-diagnose 逆地理通道不可达 status=${res.statusCode}，判定为尚未部署`);
       throw new GeocodeError('unreachable', '地图服务尚未部署生效');
     }
-    throw new GeocodeError('error', String(body.error || `地图服务异常(${res.statusCode})`));
+    throw new GeocodeError('error', String(body.error || `地图服务异常(${effectiveStatus})`));
   }
 
   const name = String(body.name ?? '').trim();
