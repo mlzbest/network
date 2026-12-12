@@ -5,8 +5,6 @@ export default defineAppConfig({
     'pages/chat/index',
     'pages/login/index',
     'pages/profile/index',
-    // ai-chat 页面暂时下线（微信审核：深度合成类目个人主体未开放，待企业主体后恢复）
-    // 'pages/ai-chat/index',
     // 批量诊断独立页：由 ping 页输入区「多个地址一起测？」navigateTo 进入
     'pages/batch-diag/index',
     // 离屏 canvas 宿主页：小程序端图片压缩专用（canvasToTempFilePath 只能在页面内使用）。

@@ -50,48 +50,44 @@ export function useInactivityTimer(pageName: string, enabled = true) {
   }, []);
 
   // 页面显示时:区分页面切换vs从后台切回
-  useEffect(() => {
+  // useDidShow/useDidHide 是 Taro 生命周期 hook，必须在组件顶层无条件调用；
+  // 用 ref 持有最新 handler，避免在 useEffect 回调里调用 hook（rules-of-hooks 违规，
+  // 且 effect 重跑会重复注册监听）。
+  const onShowRef = useRef<() => void>(() => {});
+  const onHideRef = useRef<() => void>(() => {});
+  onShowRef.current = () => {
     if (!enabled) return;
+    // 兜底：遮挡未解除时弹回被遮挡页
+    const ownRoute = `pages/${pageName}/index`;
+    if (isShieldArmed() && getArmedRoute() !== ownRoute) {
+      Taro.reLaunch({ url: '/' + getArmedRoute() });
+      return;
+    }
+    const currentPage = getCurrentPage();
+    const isPageSwitch = currentPage !== '' && currentPage !== pageName;
+    clearTimer();
+    setCurrentPage(pageName);
+    if (isPageSwitch) {
+      startTimer();
+    } else if (startTimeRef.current) {
+      checkTimeout();
+    } else {
+      startTimer();
+    }
+  };
+  onHideRef.current = () => {
+    clearTimer();
+    setPageSwitching(true);
+  };
+  useDidShow(() => onShowRef.current());
+  useDidHide(() => onHideRef.current());
 
-    const onShow = () => {
-      // 兜底：遮挡未解除时弹回被遮挡页
-      const ownRoute = `pages/${pageName}/index`;
-      if (isShieldArmed() && getArmedRoute() !== ownRoute) {
-        Taro.reLaunch({ url: '/' + getArmedRoute() });
-        return;
-      }
-
-      const currentPage = getCurrentPage();
-      const isPageSwitch = currentPage !== '' && currentPage !== pageName;
-
-      clearTimer();
-      setCurrentPage(pageName);
-
-      if (isPageSwitch) {
-        // 页面间切换：重置计时器
-        startTimer();
-      } else if (startTimeRef.current) {
-        // 从后台切回：检查是否超时
-        checkTimeout();
-      } else {
-        // 首次进入：启动计时器
-        startTimer();
-      }
-    };
-
-    const onHide = () => {
-      clearTimer();
-      setPageSwitching(true);
-    };
-
-    useDidShow(onShow);
-    useDidHide(onHide);
-
+  useEffect(() => {
     return () => {
       clearTimer();
       resetPageSwitching();
     };
-  }, [pageName, enabled, startTimer, checkTimeout]);
+  }, []);
 
   return { startTimer, checkTimeout, clearTimer };
 }

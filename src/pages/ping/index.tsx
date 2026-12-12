@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import DiagnoseCard from '@/components/diagnose-card';
 import MultiProbePanel from '@/components/multi-probe-panel';
 import DiagHistoryPanel from '@/components/diag-history-panel';
-import { warmupAiChat } from '@/api/ai';
 import { saveBatchInput, takeDeepDiagnoseTarget } from '@/lib/batch-diag-handoff';
 import { markSecretEntry } from '@/lib/secret-entry';
 import { parseCredentialInput } from '@/api/auth';
@@ -22,8 +21,8 @@ import {
   runServerItem,
 } from '@/api/net-diagnose';
 import type { Conclusion, DiagnoseResult, ItemStatus, ServerItemKey } from '@/api/net-diagnose';
-import { clearDiagHistory, getDiagHistory, saveDiagForAi, saveDiagSnapshot } from '@/lib/diag-history';
-import type { DiagAiItem, DiagSnapshot } from '@/lib/diag-history';
+import { clearDiagHistory, getDiagHistory, saveDiagSnapshot } from '@/lib/diag-history';
+import type { DiagSnapshot } from '@/lib/diag-history';
 import { getWindowInfo } from '@/lib/system-info';
 import ErrorBoundary from '@/components/error-boundary';
 
@@ -248,12 +247,6 @@ export default function PingPage() {
       Taro.showToast({ title: '仅支持域名/IP/网址，可带端口', icon: 'none' });
       return;
     }
-    // 特殊暗号：输入 ai（大小写任意组合）单向进入隐藏的 AI 助手页
-    // 暂时禁用（微信审核：深度合成类目个人主体未开放，待企业主体后恢复）
-    // if (raw.toLowerCase() === 'ai') {
-    //   Taro.reLaunch({ url: '/pages/ai-chat/index' });
-    //   return;
-    // }
     if (target !== raw) {
       setInputValue(target);
       console.log('[ping] 输入已归一化:', raw, '→', target);
@@ -407,41 +400,6 @@ export default function PingPage() {
         console.log('[ping] 锚点导航异常:', e);
       }
     }, 150);
-  };
-
-  /** AI 解读：把本次诊断结果打包暂存 Storage → reLaunch 到 AI 助手页自动发送。
-   * reLaunch 会销毁页面栈且 URL query 有约 2KB 限制，故走一次性中转（take 后即焚）。 */
-  const handleAiInterpret = (conc: Conclusion | null) => {
-    const items: DiagAiItem[] = [];
-    for (const meta of DIAGNOSE_ITEMS) {
-      const r = results[meta.key];
-      if (!r || r.status === 'pending') continue;
-      items.push({ title: meta.title, status: r.status, summary: r.summary });
-    }
-    if (items.length === 0) {
-      Taro.showToast({ title: '暂无有效诊断结果', icon: 'none' });
-      return;
-    }
-    const metrics = extractPingMetrics(results.ping);
-    saveDiagForAi({
-      target: targetHost.current,
-      at: Date.now(),
-      items,
-      avgMs: metrics.avgMs,
-      lossPct: metrics.lossPct,
-      rootCause: conc?.rootCause,
-      suggestion: conc?.suggestion,
-      passedNotes: conc?.passedNotes,
-    });
-    console.log(`[ping] 🤖 AI 解读跳转: ${targetHost.current}（${items.length} 项）`);
-    // 预热 ai-chat 函数实例：让冷启动开销与页面切换重叠，AI 页首条回复更快到达
-    warmupAiChat();
-    // 小程序 reLaunch 本身有页面栈销毁+新页首帧开销，先给即时反馈避免「点了没反应」
-    Taro.showLoading({ title: 'AI 正在解读…', mask: true });
-    Taro.reLaunch({
-      url: '/pages/ai-chat/index?fromDiag=1',
-      complete: () => Taro.hideLoading(),
-    });
   };
 
   /** 一键复制结论文本，方便分享 */
@@ -645,11 +603,6 @@ export default function PingPage() {
             <View className="flex flex-row items-center justify-between mb-2">
               <Text className="text-foreground text-sm font-bold">诊断结论</Text>
               <View className="flex flex-row items-center">
-                {/* AI 解读按钮暂时隐藏（微信审核：深度合成类目个人主体未开放） */}
-                {/* <View className="flex flex-row items-center px-3 py-2 mr-1" catchMove onClick={() => handleAiInterpret(conclusion)}>
-                  <View className="i-lucide-sparkles w-3 h-3 text-primary mr-1" />
-                  <Text className="text-primary text-xs">AI 解读</Text>
-                </View> */}
                 <View className="flex flex-row items-center px-3 py-2" catchMove onClick={handleCopyConclusion}>
                   <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
                   <Text className="text-muted-foreground text-xs">复制结论</Text>
