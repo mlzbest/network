@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
 const { runQuery, parseOr } = await import('../src/data/query-engine.js');
-const { ownershipWhere, isConversationParticipant } = await import('../src/data/ownership.js');
+const { ownershipWhere, isConversationParticipant, classifyMessageUpdate, DELETE_ALLOWED_TABLES } =
+  await import('../src/data/ownership.js');
 const { isRateLimited, recordAttempt, clearAttempts } = await import('../src/auth/rate-limit.js');
 const { recoveryCodeHash, recoveryCodeMatches } = await import('../src/edge/recovery-code.js');
 const { signMedia, verifyMediaSignature, isKnownMediaBucket } = await import('../src/storage/signing.js');
@@ -118,6 +119,33 @@ await check('ownershipWhere：messages/conversations 限参与者，profiles sel
   assert.ok(ownershipWhere('conversations', 'select', 'u1')?.sql.includes('user2_id'));
   assert.equal(ownershipWhere('profiles', 'select', 'u1'), null);
   assert.equal(ownershipWhere('profiles', 'update', 'u1')?.sql, 'id = ?');
+});
+
+console.log('messages 角色写语义 / 硬删白名单');
+await check('classifyMessageUpdate：撤回/回执分类与非法组合', () => {
+  const now = new Date().toISOString();
+  assert.deepEqual(classifyMessageUpdate({ revoked_at: now }), { kind: 'revoke' });
+  assert.deepEqual(classifyMessageUpdate({ read_at: now, delivered_at: now }), { kind: 'receipt' });
+  assert.ok('error' in classifyMessageUpdate({ revoked_at: now, read_at: now }));
+  assert.ok('error' in classifyMessageUpdate({ revoked_at: null }));
+  assert.ok('error' in classifyMessageUpdate({ read_at: null }));
+  assert.ok('error' in classifyMessageUpdate({ read_at: 'not-a-time' }));
+  assert.ok('error' in classifyMessageUpdate({ content: 'x' }));
+});
+await check('硬删白名单：标记表可删，messages/conversations/profiles 不可', async () => {
+  assert.equal(DELETE_ALLOWED_TABLES.has('message_deletes'), true);
+  assert.equal(DELETE_ALLOWED_TABLES.has('messages'), false);
+  assert.equal(DELETE_ALLOWED_TABLES.has('conversations'), false);
+  const r = await runQuery(
+    { op: 'delete', table: 'messages', filters: [{ t: 'eq', c: 'id', v: 'm1' }] },
+    'u1',
+  );
+  assert.ok(r.error);
+  const r2 = await runQuery(
+    { op: 'update', table: 'messages', values: { revoked_at: null }, filters: [{ t: 'eq', c: 'id', v: 'm1' }] },
+    'u1',
+  );
+  assert.ok(r2.error);
 });
 
 console.log('认证限流');

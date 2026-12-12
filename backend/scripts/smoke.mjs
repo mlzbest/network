@@ -458,6 +458,69 @@ section('安全回归（列名注入 / IDOR / 存储归属 / 匿名 socket）');
   check('非参与者 purge → false', r.body?.data === false, r.body);
 }
 {
+  // 参与者角色语义：撤回仅发送者、已读仅接收者、硬删禁止、insert 回执不可伪造
+  const ins = await db(users.alice.token, {
+    op: 'insert', table: 'messages',
+    values: {
+      conversation_id: convId, content: `role-${RUN}`,
+      read_at: new Date().toISOString(), revoked_at: new Date().toISOString(),
+    },
+  });
+  const roleMsg = ins.body?.data?.[0];
+  check('insert 伪造 read_at/revoked_at → 服务端清零且 delivered_at 已填',
+    !!roleMsg && roleMsg.read_at === null && roleMsg.revoked_at === null && !!roleMsg.delivered_at, ins.body);
+  const bobRevoke = await db(users.bob.token, {
+    op: 'update', table: 'messages',
+    values: { revoked_at: new Date().toISOString() },
+    filters: [{ t: 'eq', c: 'id', v: roleMsg.id }],
+  });
+  check('接收者撤回对方消息 → 0 行', (bobRevoke.body?.data ?? []).length === 0, bobRevoke.body);
+  const aliceRead = await db(users.alice.token, {
+    op: 'update', table: 'messages',
+    values: { read_at: new Date().toISOString() },
+    filters: [{ t: 'eq', c: 'id', v: roleMsg.id }],
+  });
+  check('发送者给自己消息标已读 → 0 行', (aliceRead.body?.data ?? []).length === 0, aliceRead.body);
+  const bobRead = await db(users.bob.token, {
+    op: 'update', table: 'messages',
+    values: { read_at: new Date().toISOString(), delivered_at: new Date(Date.now() + 60000).toISOString() },
+    filters: [{ t: 'eq', c: 'id', v: roleMsg.id }],
+  });
+  check('接收者标已读 → 1 行且 delivered_at 保留首次值',
+    (bobRead.body?.data ?? []).length === 1
+      && bobRead.body.data[0].delivered_at === roleMsg.delivered_at, bobRead.body);
+  const aliceRevokeLate = await db(users.alice.token, {
+    op: 'update', table: 'messages',
+    values: { revoked_at: new Date().toISOString() },
+    filters: [{ t: 'eq', c: 'id', v: roleMsg.id }],
+  });
+  check('对方已读后撤回 → 0 行', (aliceRevokeLate.body?.data ?? []).length === 0, aliceRevokeLate.body);
+  const hardDelMsg = await db(users.bob.token, {
+    op: 'delete', table: 'messages',
+    filters: [{ t: 'eq', c: 'id', v: roleMsg.id }],
+  });
+  check('参与者硬删消息 → error', !!hardDelMsg.body?.error, hardDelMsg.body);
+  const hardDelConv = await db(users.alice.token, {
+    op: 'delete', table: 'conversations',
+    filters: [{ t: 'eq', c: 'id', v: convId }],
+  });
+  check('参与者硬删会话 → error', !!hardDelConv.body?.error, hardDelConv.body);
+  const carolMark = await db(users.carol.token, {
+    op: 'insert', table: 'message_deletes',
+    values: { message_id: roleMsg.id },
+  });
+  check('非参与者写软删标记 → error', !!carolMark.body?.error, carolMark.body);
+  const bobMark = await db(users.bob.token, {
+    op: 'insert', table: 'message_deletes',
+    values: { message_id: roleMsg.id },
+  });
+  check('参与者软删自己视图 → 成功', !bobMark.body?.error, bobMark.body);
+  await db(users.bob.token, {
+    op: 'delete', table: 'message_deletes',
+    filters: [{ t: 'eq', c: 'message_id', v: roleMsg.id }],
+  });
+}
+{
   // 存储归属：alice 上传后 bob 不能删；路径带 uid 前缀
   const payload = Buffer.from(`own-${RUN}`).toString('base64');
   const up = await api('POST', '/api/storage/upload', {

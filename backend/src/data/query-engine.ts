@@ -1,6 +1,13 @@
 import { query } from '../db/pool.js';
 import { isKnownTable, isKnownColumn } from '../db/schema-map.js';
-import { ownershipWhere, enforceInsertOwner, type Op } from './ownership.js';
+import {
+  ownershipWhere,
+  enforceInsertOwner,
+  classifyMessageUpdate,
+  DELETE_ALLOWED_TABLES,
+  REVOKE_WINDOW_MS,
+  type Op,
+} from './ownership.js';
 
 export interface Filter {
   t: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'is' | 'like' | 'ilike' | 'in' | 'or' | 'filter';
@@ -272,12 +279,41 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
           return { data: null, error: { message: `不允许更新的列: ${table}.${c}` } };
         }
       }
-      // 参数消费顺序必须与 SQL 文本顺序一致：SET 的 ? 在前，ownership/过滤在后
-      const sets = setCols.map((c) => `${c} = ${b.next((values as any)[c])}`);
+      // messages 角色语义：撤回仅发送者（未读+窗口内），已读/送达仅接收者。
+      // 此前只验会话参与者，参与者可撤回对方消息、给自己消息标已读伪造回执。
+      let messageKind: 'revoke' | 'receipt' | null = null;
+      if (table === 'messages') {
+        const cls = classifyMessageUpdate(values);
+        if ('error' in cls) return { data: null, error: { message: cls.error } };
+        messageKind = cls.kind;
+      }
+      // 会话摘要长度封顶，防参与者把 last_message 写成超大文本拖慢列表
+      if (table === 'conversations' && typeof values.last_message === 'string'
+        && values.last_message.length > 500) {
+        values.last_message = values.last_message.slice(0, 500);
+      }
+      // 参数消费顺序必须与 SQL 文本顺序一致：SET 的 ? 在前，ownership/过滤在后。
+      // delivered_at 用 COALESCE 保留首次送达时间（前端标已读时顺带传 delivered_at=now，
+      // 直接覆盖会把送达时刻改成已读时刻）。
+      const sets = setCols.map((c) =>
+        table === 'messages' && c === 'delivered_at'
+          ? `delivered_at = COALESCE(delivered_at, ${b.next((values as any)[c])})`
+          : `${c} = ${b.next((values as any)[c])}`,
+      );
       if (ownership) for (const p of ownership.params) b.next(p);
       let sql = `UPDATE ${table} SET ${sets.join(', ')}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
+      if (messageKind === 'revoke') {
+        where.push(`sender_id = ${b.next(uid)}`);
+        where.push('read_at IS NULL');
+        where.push('revoked_at IS NULL');
+        where.push(`created_at > ${b.next(new Date(Date.now() - REVOKE_WINDOW_MS).toISOString())}`);
+      } else if (messageKind === 'receipt') {
+        where.push(`sender_id <> ${b.next(uid)}`);
+        if (setCols.includes('read_at')) where.push('read_at IS NULL');
+        else where.push('delivered_at IS NULL');
+      }
       for (const f of spec.filters ?? []) where.push(buildFilter(table, f, b));
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       sql += ` RETURNING ${returningCols(spec)}`;
@@ -286,6 +322,11 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
     }
 
     if (op === 'delete') {
+      // 客户端硬删白名单：messages/conversations/profiles 不许硬删
+      // （软删标记 + purge 双删清理才是既定语义，参与者不能单方抹历史）
+      if (!DELETE_ALLOWED_TABLES.has(table)) {
+        return { data: null, error: { message: `不允许客户端删除: ${table}（请走软删标记）` } };
+      }
       // 同 select：先占用 ? 供 ownership 谓词使用
       if (ownership) for (const p of ownership.params) b.next(p);
       let sql = `DELETE FROM ${table}`;

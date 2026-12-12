@@ -54,6 +54,51 @@ export function ownershipWhere(
   }
 }
 
+/** 撤回窗口（与前端 REVOKE_WINDOW_MS 一致，服务端同样强制，防绕过前端时限） */
+export const REVOKE_WINDOW_MS = 2 * 60 * 1000;
+
+/**
+ * messages UPDATE 的角色语义分类：
+ *  - revoke：仅 revoked_at 单列、非空时间——只有发送者能撤回自己的消息
+ *  - receipt：read_at / delivered_at——只有接收者能标已读/送达
+ * 混合写（撤回+已读同批）、置空（取消撤回/取消已读）、非法时间一律拒绝。
+ * 具体行级谓词（sender_id =/<> uid、未读、窗口内）由 query-engine 注入。
+ */
+export type MessageUpdateKind = 'revoke' | 'receipt';
+
+export function classifyMessageUpdate(
+  values: Record<string, unknown>,
+): { kind: MessageUpdateKind } | { error: string } {
+  const cols = Object.keys(values);
+  const isTime = (v: unknown) =>
+    typeof v === 'string' && v.length > 0 && !Number.isNaN(Date.parse(v));
+  if (cols.includes('revoked_at')) {
+    if (cols.length !== 1) return { error: '撤回只能单独更新 revoked_at' };
+    if (!isTime(values.revoked_at)) return { error: 'revoked_at 必须是非空时间（不可取消撤回）' };
+    return { kind: 'revoke' };
+  }
+  for (const c of cols) {
+    if (c !== 'read_at' && c !== 'delivered_at') return { error: `不允许更新的列: messages.${c}` };
+    if (!isTime(values[c])) return { error: `${c} 必须是非空时间（不可取消已读/送达）` };
+  }
+  return { kind: 'receipt' };
+}
+
+/**
+ * 客户端经 /api/db 允许硬删的表：只有「本人标记」类表。
+ * messages / conversations / profiles 禁止客户端硬删——删消息走
+ * message_deletes 软删、删会话走 conversation_deletes + purge RPC 双删清理，
+ * 参与者不能单方抹掉对方也看得到的历史。
+ */
+export const DELETE_ALLOWED_TABLES = new Set([
+  'conversation_deletes',
+  'message_deletes',
+  'message_visibility',
+  'login_events',
+  'user_location_history',
+  'user_we_run_steps',
+]);
+
 /**
  * 写入（insert）前强制把「所有者列」绑定到当前用户，防止越权冒充。
  * 返回可能被修正后的 values，若非法则抛出。
@@ -80,11 +125,37 @@ export async function enforceInsertOwner(
           throw new Error('FORBIDDEN: 你不能创建不属于自己的会话');
         }
       }
+      if (!v.user1_id || !v.user2_id || v.user1_id === v.user2_id) {
+        throw new Error('FORBIDDEN: 会话成员不合法');
+      }
       break;
     }
     case 'messages': {
       v.sender_id = uid; // 发送者必须是本人
+      // 回执/撤回状态不许 insert 时伪造：已读/撤回强制为空，
+      // 送达时间由服务端落库时刻生成（不信客户端时钟）。
+      v.read_at = null;
+      v.revoked_at = null;
+      v.delivered_at = new Date().toISOString();
       // 校验会话确实属于本人
+      const { rows } = await query<{ id: string }>(
+        'SELECT id FROM conversations WHERE id = ? AND (user1_id = ? OR user2_id = ?) LIMIT 1',
+        [v.conversation_id, uid, uid],
+      );
+      if (!rows[0]) throw new Error('FORBIDDEN: 会话不存在或不属于你');
+      // 引用目标必须同会话，防跨会话引用探测/伪造引用内容归属
+      if (v.reply_to_id != null) {
+        const { rows: ref } = await query<{ id: string }>(
+          'SELECT id FROM messages WHERE id = ? AND conversation_id = ? LIMIT 1',
+          [v.reply_to_id, v.conversation_id],
+        );
+        if (!ref[0]) throw new Error('FORBIDDEN: 引用消息不在本会话');
+      }
+      break;
+    }
+    case 'conversation_deletes': {
+      v.user_id = uid;
+      // 只能标记自己参与的会话（防替他人会话写删除标记污染 purge 计数）
       const { rows } = await query<{ id: string }>(
         'SELECT id FROM conversations WHERE id = ? AND (user1_id = ? OR user2_id = ?) LIMIT 1',
         [v.conversation_id, uid, uid],
@@ -92,9 +163,19 @@ export async function enforceInsertOwner(
       if (!rows[0]) throw new Error('FORBIDDEN: 会话不存在或不属于你');
       break;
     }
-    case 'conversation_deletes':
     case 'message_deletes':
-    case 'message_visibility':
+    case 'message_visibility': {
+      v.user_id = uid;
+      // 软删/隐藏标记只能针对自己参与会话里的消息（与 legacy RLS 同口径）
+      const { rows } = await query<{ id: string }>(
+        `SELECT m.id FROM messages m
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ? AND (c.user1_id = ? OR c.user2_id = ?) LIMIT 1`,
+        [v.message_id, uid, uid],
+      );
+      if (!rows[0]) throw new Error('FORBIDDEN: 消息不存在或不属于你');
+      break;
+    }
     case 'login_events':
     case 'user_location_history':
     case 'user_we_run_steps':
