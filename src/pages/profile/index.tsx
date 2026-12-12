@@ -23,6 +23,7 @@ import {
   startGuard,
 } from '@/lib/page-guard';
 import PrivacyShield from '@/components/privacy-shield';
+import SignedImage from '@/components/signed-image';
 import ChangelogList from '@/components/changelog-list';
 import { formatVersionLabel, RELEASE_VERSION, buildChangelogList, withCurrentVersionPlaceholder } from '@/lib/app-release';
 import { isShieldArmed, getArmedRoute, setMediaPickerGrace, endMediaPickerGrace } from '@/lib/shield-state';
@@ -659,7 +660,7 @@ export default function ProfilePage() {
     <View className={`min-h-screen bg-background flex flex-col items-center px-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 48}px` }}>
       <View className="w-20 h-20 rounded-full bg-secondary flex items-center justify-center mb-4 overflow-hidden" onClick={handleChangeAvatar}>
         {myProfile?.avatar_url ? (
-          <Image src={myProfile.avatar_url} className="w-20 h-20" mode="aspectFill" />
+          <SignedImage url={myProfile.avatar_url} className="w-20 h-20" />
         ) : (
           <Text className="text-secondary-foreground text-2xl font-bold">{getInitial(name)}</Text>
         )}

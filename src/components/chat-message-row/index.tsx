@@ -3,6 +3,7 @@ import Taro from '@tarojs/taro';
 import { memo } from 'react';
 import type { ReactNode } from 'react';
 import type { Message } from '@/api/messages';
+import SignedImage from '@/components/signed-image';
 
 /**
  * 聊天详情页的单条消息行（独立 memo 子组件）。
@@ -108,11 +109,9 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
         {/* 发送失败的占位消息：不显示头像，避免与正常消息混淆 */}
         {!isFailed && (
           senderAvatar ? (
-            <Image
-              src={senderAvatar}
-              lazy-load
+            <SignedImage
+              url={senderAvatar}
               className="w-9 h-9 rounded-full shrink-0"
-              mode="aspectFill"
               onError={() => onAvatarError(msg.sender_id)}
             />
           ) : (

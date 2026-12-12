@@ -12,9 +12,9 @@ import { env } from '../env.js';
  * 强制程度由 env MEDIA_SIGNING_MODE 控制：
  *  - compat（默认）：无签名仍可读（只记日志），保证现网旧客户端/历史
  *    media_url 不被打死；但带了签名就必须验过，伪造/过期签名一律拒绝。
- *  - enforce：已知桶无签名直接 403。开启前必须确认前端已开
- *    VITE_MEDIA_SIGNED_URLS 且头像/缩略图等路径已接签名（见前端
- *    src/lib/signed-media.ts 头注释），否则图片会大面积加载失败。
+ *  - enforce：已知桶无签名直接 403。前端头像/缩略图/聊天媒体均已接
+ *    签名（src/lib/signed-media.ts），开启前确认前端构建已开
+ *    VITE_MEDIA_SIGNED_URLS=1 并已发布到用户，再切 enforce。
  *
  * 密钥：由现有 JWT_SECRET 派生（sha256 域分离），不新增必填 env；
  * 轮换 JWT_SECRET 会同时使存量签名失效（TTL 本就短，可接受）。

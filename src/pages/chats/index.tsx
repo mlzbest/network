@@ -31,6 +31,7 @@ import { formatLoginDetailTime, toIso } from '@/lib/login-time';
 import { markChatExit, readChatExit, readSecretEntry } from '@/lib/secret-entry';
 import { syncMySteps } from '@/api/steps';
 import PrivacyShield from '@/components/privacy-shield';
+import SignedImage from '@/components/signed-image';
 import { isShieldArmed, getArmedRoute, disarmShield } from '@/lib/shield-state';
 import { logDbg } from '@/lib/logger';
 import { clearChatsTabBadge, sumUnread, syncChatsTabBadge } from '@/lib/tabbar-badge';
@@ -1119,11 +1120,9 @@ const ChatsPage = () => {
                   <View className="relative w-12 h-12 shrink-0">
                     <View className="w-12 h-12 rounded-full bg-secondary overflow-hidden">
                       {avatarUrl ? (
-                        <Image
-                          src={avatarUrl}
-                          lazy-load
+                        <SignedImage
+                          url={avatarUrl}
                           className="w-12 h-12"
-                          mode="aspectFill"
                           style={{ display: 'block', width: '100%', height: '100%' }}
                           onError={() => setAvatarErrorIds((prev) => (prev.has(peerId) ? prev : new Set(prev).add(peerId)))}
                         />
@@ -1212,11 +1211,9 @@ const ChatsPage = () => {
                         <View className="flex items-center gap-2 mt-1">
                           {showThumb && (
                             <View className="w-8 h-8 rounded bg-secondary overflow-hidden shrink-0">
-                              <Image
-                                src={thumbUrl}
-                                lazy-load
+                              <SignedImage
+                                url={thumbUrl}
                                 className="w-8 h-8"
-                                mode="aspectFill"
                                 style={{ display: 'block', width: '100%', height: '100%' }}
                                 onError={() =>
                                   setThumbErrorIds((prev) => (prev.has(item.id) ? prev : new Set(prev).add(item.id)))

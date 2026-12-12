@@ -74,6 +74,19 @@ body {
   color: var(--wechat, #07c160) !important;
 }
 
+/* H5 tabBar 图标深浅切换：app.config 的 @变量引用只在小程序原生层解析，
+   H5 下 img src 是字面量不可用，改用 CSS content 按 data-theme（theme-store
+   同步 resolved）换图。顺序与 app.config tabBar.list 一致：1=会话 2=我的。
+   图标文件由 config copy 整目录拷到输出 assets/tabbar/。 */
+.weui-tabbar__item:nth-child(1) .weui-tabbar__icon { content: url('/assets/tabbar/message-square.png'); }
+.weui-tabbar__item:nth-child(1).weui-tabbar__item_on .weui-tabbar__icon { content: url('/assets/tabbar/message-square-active.png'); }
+.weui-tabbar__item:nth-child(2) .weui-tabbar__icon { content: url('/assets/tabbar/user.png'); }
+.weui-tabbar__item:nth-child(2).weui-tabbar__item_on .weui-tabbar__icon { content: url('/assets/tabbar/user-active.png'); }
+html[data-theme='dark'] .weui-tabbar__item:nth-child(1) .weui-tabbar__icon { content: url('/assets/tabbar/message-square-dark.png'); }
+html[data-theme='dark'] .weui-tabbar__item:nth-child(1).weui-tabbar__item_on .weui-tabbar__icon { content: url('/assets/tabbar/message-square-active-dark.png'); }
+html[data-theme='dark'] .weui-tabbar__item:nth-child(2) .weui-tabbar__icon { content: url('/assets/tabbar/user-dark.png'); }
+html[data-theme='dark'] .weui-tabbar__item:nth-child(2).weui-tabbar__item_on .weui-tabbar__icon { content: url('/assets/tabbar/user-active-dark.png'); }
+
 /* H5 顶部 navbar / 底部 tabbar 高度变量（无对应栏时为 0） */
 body { --navbar-h: 0px; --tabbar-h: 0px; }
 body.h5-navbar-visible { --navbar-h: 44px; }

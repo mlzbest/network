@@ -15,11 +15,11 @@ import { logDbg } from './logger';
  * （双读兼容：后端 compat 模式下仍可读；enforce 模式下会 403 并打 warn，
  * 属部署配置错误而非静默降级）。
  *
- * ⚠️ 已接线：聊天图片气泡、语音播放、文件打开。
- * ⚠️ 未接线：头像（chat/chats/profile 多处直用 avatar_url）、会话列表
- *    缩略图（thumb-url 同步生成）。后端 MEDIA_SIGNING_MODE=enforce 前
- *    必须先把这两处接上签名，否则头像/缩略图会 403。legacy 模式下
- *    本层恒直通（Supabase storage 公开桶不在本项范围）。
+ * 已接线：聊天图片气泡、语音播放、文件打开、头像（chat 行/chats 列表/
+ * profile，经 components/signed-image）、会话列表缩略图。
+ * 后端 MEDIA_SIGNING_MODE=enforce 前置条件已满足（前端开
+ * VITE_MEDIA_SIGNED_URLS=1 发布后观察 compat 日志无无签名请求再切）。
+ * legacy 模式下本层恒直通（Supabase storage 公开桶不在本项范围）。
  */
 
 export const SIGNED_MEDIA_ENABLED =
