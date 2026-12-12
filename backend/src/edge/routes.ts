@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { query } from '../db/pool.js';
 import { env } from '../env.js';
 import { requireAuth, parseAuth } from '../auth/guard.js';
 import { hashPassword } from '../auth/password.js';
 import { signToken } from '../auth/jwt.js';
 import { getMailConfig, sendRecoveryCode } from './mail.js';
+import { recoveryCodeHash, recoveryCodeMatches } from './recovery-code.js';
 
 /**
  * 原 Meoo Edge Functions 的自建后端等价实现。
@@ -33,26 +34,6 @@ function maskEmail(email: string): string {
   if (at <= 0) return '***';
   const local = email.slice(0, at);
   return `${local.slice(0, 1)}${'*'.repeat(Math.max(local.length - 1, 3))}${email.slice(at)}`;
-}
-
-function sha256Hex(s: string): string {
-  return createHash('sha256').update(s, 'utf8').digest('hex');
-}
-
-/**
- * 找回验证码哈希（v2）：以服务端密钥为 pepper 做带盐哈希，存 `v2:<hex>`。
- * 6 位数字码空间仅 10^6，无盐 sha256 一旦哈希泄露可秒级离线还原；
- * pepper 取 JWT_SECRET（部署必填、仅服务端持有），无需新增环境变量。
- * 校验时兼容旧版无盐哈希（过渡期存量验证码，TTL 仅 10 分钟）。
- * 注意：轮换 JWT_SECRET 会使未过期的验证码失效，用户重新获取即可。
- */
-function recoveryCodeHash(code: string): string {
-  return `v2:${sha256Hex(`recovery:v2:${env.JWT_SECRET}:${code}`)}`;
-}
-
-function recoveryCodeMatches(stored: string, code: string): boolean {
-  const want = stored.startsWith('v2:') ? recoveryCodeHash(code) : sha256Hex(code);
-  return stored.toLowerCase() === want.toLowerCase();
 }
 
 // 限频（实例级内存，重启清零；与原 Edge Function 同口径）

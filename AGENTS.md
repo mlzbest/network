@@ -2,6 +2,7 @@
 
 ## Dependencies
 - `supabase-wechat-js`：微信小程序端 Supabase client（构建时 alias `@supabase/supabase-js`），realtime 走 `wx.connectSocket`
+  - ⚠️ 单点风险（2026-12-12 评估）：版本已锁死精确版 `0.1.1`（去掉 `^`，防小版本静默漂移；升级须人工验证 realtime/上传/断网错误码后再改）。该包是小程序端唯一 Supabase client 实现，维护活跃度与上游 `@supabase/supabase-js`（已到 2.x）差距大，API 面靠构建 alias 对齐、`src/lib/realtime-socket-patch.ts` 打补丁兜底。替代评估结论：暂不换实现——官方 supabase-js 在小程序缺 fetch/WebSocket/storage 环境需自备 polyfill 且 realtime 仍要适配 `wx.connectSocket`，自研 client 要重做 PostgREST/Realtime/Storage 三面，成本与回归面都远大于收益；selfhost 模式已有 `selfhost-client.ts` 适配层可作长期退路。若该包停止维护或与新版 supabase-js API 分叉到 alias 失效，再评估「官方包 + polyfill」或全量切 selfhost。
 - `zustand` v4：全局状态（auth / profiles / chats / messages 四个 store）
 - `date-fns`：东八区时间切日与格式化
 

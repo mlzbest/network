@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../auth/guard.js';
 import { runQuery, type QuerySpec } from './query-engine.js';
+import { isConversationParticipant } from './ownership.js';
 
 /**
  * 写操作后的实时广播通过运行时注入，而不是静态 import realtime/index.ts：
@@ -118,7 +119,7 @@ export async function dataRouter(app: FastifyInstance) {
         [convId],
       );
       const convRow = conv.rows[0];
-      if (!convRow || (convRow.user1_id !== user.uid && convRow.user2_id !== user.uid)) {
+      if (!isConversationParticipant(convRow, user.uid)) {
         return reply.send({ data: false, error: null });
       }
       // 写入当前用户的软删除标记（等价原 SECURITY DEFINER 前置步骤）
@@ -165,10 +166,10 @@ export async function dataRouter(app: FastifyInstance) {
 
     // 参与者校验：非参与者不得按 conversation_id 窃听他人会话（IDOR）
     const conv = await query(
-      'SELECT id FROM conversations WHERE id = ? AND (user1_id = ? OR user2_id = ?) LIMIT 1',
-      [conversation_id, user.uid, user.uid],
+      'SELECT id, user1_id, user2_id FROM conversations WHERE id = ? LIMIT 1',
+      [conversation_id],
     );
-    if (!conv.rows[0]) {
+    if (!isConversationParticipant(conv.rows[0], user.uid)) {
       return reply.code(403).send({ error: '会话不存在或不属于你' });
     }
 

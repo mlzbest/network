@@ -42,4 +42,6 @@ pnpm validate         # 唯一校验入口：eslint(零警告) + tsc，输出务
 
 - 架构与已知坑见 `AGENTS.md`（页面 → store → `src/api/` → 后端，页面禁止直连 supabase client）。
 - `meoo-manifest.json` / `meoo-cloud-snapshot.json` 及同名隐藏副本不要删（Meoo 重新导入需要）。
-- CI：`.github/workflows/ci.yml` 跑前端 validate、deploy mock 测试与后端 typecheck。
+- CI：`.github/workflows/ci.yml` 跑前端 validate、deploy mock 测试、后端 typecheck 与后端纯逻辑单元测试（`backend/scripts/unit-tests.mts`，无需数据库/PGlite；smoke/e2e 需起服务+PGlite，不进 CI）。
+- `.npmrc` 里 `verifyStoreIntegrity` / `strictStorePkgContentCheck` 目前为 `false`（store 完整性校验关闭，供应链风险）：锁文件带 integrity 哈希且 CI 为 frozen-lockfile 全新 store，下载阶段仍校验；恢复步骤与未直接恢复的原因见 `.npmrc` 内注释，恢复前须在能跑 pnpm 的机器上清空 store 验证 install。
+- `functions/` 是 Supabase Edge Functions（Deno 运行时）：本机无 deno，未做 `deno check`（上一批已做 esbuild 语法检查）；改 functions 后应在装有 deno 的环境跑 `deno check functions/*/index.ts` 或部署前在 Supabase 控制台验证。

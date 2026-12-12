@@ -4,6 +4,18 @@ import { isKnownColumn } from '../db/schema-map.js';
 export type Op = 'select' | 'insert' | 'update' | 'delete';
 
 /**
+ * 会话参与者判定（/api/poll 与 purge RPC 共用同一口径）：
+ * 非参与者一律拒绝，防按 conversation_id 窃听他人会话（IDOR）。
+ */
+export function isConversationParticipant(
+  conv: { user1_id?: unknown; user2_id?: unknown } | null | undefined,
+  uid: string,
+): boolean {
+  if (!conv || !uid) return false;
+  return conv.user1_id === uid || conv.user2_id === uid;
+}
+
+/**
  * 自研后端对 RLS 的等价替代：返回必须注入到 WHERE 的所有权谓词。
  * 返回 null 表示「无限制（允许读取全部）」。
  *

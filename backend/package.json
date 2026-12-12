@@ -14,6 +14,7 @@
     "db:init:dist": "node dist/db/init.js",
     "db:start": "node scripts/dev-db.mjs",
     "db:start:native": "node scripts/dev-db-native.mjs",
+    "test:unit": "tsx scripts/unit-tests.mts",
     "test:api": "node scripts/smoke.mjs",
     "test:adapter": "node scripts/e2e-adapter.mjs",
     "test:r2": "pnpm build && node scripts/test-r2.mjs",
