@@ -165,7 +165,11 @@ export async function authRouter(app: FastifyInstance) {
       'SELECT id, username, email, password_hash FROM profiles WHERE id = ?',
       [user.uid],
     );
-    if (!rows[0] || !(await verifyPassword(currentPassword, rows[0].password_hash))) {
+    if (!rows[0]) {
+      return reply.code(401).send({ error: '用户不存在' });
+    }
+    // 微信建号账号 password_hash 为空：首次设密仅凭 Bearer 放行
+    if (rows[0].password_hash && !(await verifyPassword(currentPassword, rows[0].password_hash))) {
       return reply.code(401).send({ error: '当前密码不正确' });
     }
     const hash = await hashPassword(password);

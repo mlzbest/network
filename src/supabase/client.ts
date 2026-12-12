@@ -76,7 +76,9 @@ function requirePublicEnv(value: string | undefined, name: string): string {
   return value;
 }
 
-/** 当前鉴权后端。`cloud` 需显式开启，避免误切后注册链路整体失效。 */
+/** 当前鉴权后端。`cloud` 需显式开启，避免误切后注册链路整体失效。
+ * ⚠️ cloud 分支虽为预留，但 lib/upload.ts 的 cloudStorage 是 legacy 下的活路径
+ * （图片/语音/文件上传实际走 WorkBuddy storage），删 cloud 前必须先改 upload 改道。 */
 export const AUTH_BACKEND: 'legacy' | 'cloud' | 'selfhost' =
   (import.meta.env.VITE_AUTH_BACKEND as any) === 'cloud'
     ? 'cloud'

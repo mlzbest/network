@@ -139,6 +139,9 @@ export async function signInWithUsername(username: string, password: string): Pr
   // ⚠️ 凭据类错误（400 invalid_grant / 403 email_not_confirmed 等）是**预期内的业务失败**，
   // 绝不能 console.error——预览端会把 console.error 冒成 RUNTIME_ERROR 红条（用户实测看到
   // 「[auth] signInWithPassword 异常」）。只有非预期异常（网络层 reject）才留 error 级日志。
+  if (first.error?.status === 429) {
+    throw new Error('登录失败次数过多，请 15 分钟后再试');
+  }
   const failMsg = first.error?.message || '账号或密码错误';
   console.warn('[auth] 占位邮箱登录未通过:', failMsg);
 

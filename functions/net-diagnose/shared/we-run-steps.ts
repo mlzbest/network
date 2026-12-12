@@ -327,6 +327,25 @@ async function readLatestDay(userId: string): Promise<string> {
   return row?.day ? String(row.day) : '';
 }
 
+
+/** 用前端 Bearer token 换真实 uid（唯一可信身份来源）；无 token/失效返回 null */
+async function verifyBearerUid(req: Request): Promise<string | null> {
+  const authHeader = req.headers.get('Authorization') || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) return null;
+  const userClient = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_ANON_KEY')!,
+    {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    },
+  );
+  const { data, error } = await userClient.auth.getUser();
+  if (error || !data.user) return null;
+  return data.user.id;
+}
+
 /**
  * 入口分发：由宿主函数的路由在识别到 `action=steps-query` / `action=steps-sync` 时调用。
  * 返回 Response，宿主直接透传（不套诊断项的 ItemResult 结构）。
@@ -343,6 +362,11 @@ export async function handleWeRunSteps(req: Request, requestId: string): Promise
       const peerId = typeof body.peer_id === 'string' ? body.peer_id : '';
       const days = Math.min(Math.max(Number(body.days) || 7, 1), 30);
       if (!myId) return json({ error: '缺少 user_id' }, 400);
+      // 身份闸门：body 里的 user_id 不可信，必须与 Bearer token 的真实 uid 一致
+      const bearerUid = await verifyBearerUid(req);
+      if (!bearerUid || bearerUid !== myId) {
+        return json({ error: '未登录或身份不匹配' }, 401);
+      }
 
       const sinceDay = toDayKey(Date.now() - (days - 1) * DAY_MS);
 
@@ -400,6 +424,11 @@ export async function handleWeRunSteps(req: Request, requestId: string): Promise
     // ③ 两者都没有 → 无法定位身份，提示重试。
     let uid = await resolveUserId(wx.openid!, requestId);
     if (!uid && clientUid) {
+      // 补绑是把微信身份绑到指定账号，必须先证明请求者就是该账号本人
+      const bearerUid = await verifyBearerUid(req);
+      if (!bearerUid || bearerUid !== clientUid) {
+        return json({ error: '未登录或身份不匹配，无法绑定微信步数' }, 401);
+      }
       const bound = await bindOpenidToProfile(clientUid, wx.openid!, requestId);
       if (bound) uid = clientUid;
     }
