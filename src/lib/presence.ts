@@ -3,6 +3,7 @@ import { reportPresenceState } from '@/api/profiles';
 import { useAuthStore } from '@/store/auth-store';
 import { useProfilesStore } from '@/store/profiles-store';
 import { enqueuePresence, flushPresenceQueue } from '@/lib/presence-queue';
+import { useThemeStore, type ResolvedTheme } from '@/store/theme-store';
 import { logDbg } from './logger';
 
 /**
@@ -261,6 +262,12 @@ export function formatPresenceLabel(state: ResolvedPresence): string {
  *
  * ⚠️ 两页（chat 顶栏 / chats 列表）必须都从这里取色，禁止再各自硬编码十六进制，
  *    否则改一次配色要改两处、极易漏改导致两页口径不一致。
+ *
+ * 深色模式：圆点是 JS 色值（inline backgroundColor），不吃 CSS 变量，故按
+ * resolved 主题选色表——深色整体提亮一档（绿/琥珀/灰），保证深底上三态仍可辨。
+ * ⚠️ React 组件请用 `usePresenceDotColor` / `usePresenceDotColors`（订阅 resolved，
+ *    系统/手动切换时即时重渲染）；纯函数 `presenceDotColor(state)` 读 getState()
+ *    只保证「调用那一刻」是对的，已渲染的圆点不会随主题切换自动刷新。
  */
 export const PRESENCE_DOT_COLORS: Record<PresenceState, string> = {
   online: '#22c55e',
@@ -268,13 +275,44 @@ export const PRESENCE_DOT_COLORS: Record<PresenceState, string> = {
   offline: '#9ca3af',
 };
 
+/** 深色三态色表（提亮版：online 绿 / away 琥珀 / offline 灰） */
+export const PRESENCE_DOT_COLORS_DARK: Record<PresenceState, string> = {
+  online: '#4ade80',
+  away: '#fbbf24',
+  offline: '#a1a1aa',
+};
+
+/**
+ * 按主题取三态色表。不传 theme 时读当前 resolved（纯函数场景）。
+ * @param theme 实际生效主题；React 组件应传入 useResolvedTheme() 的订阅值
+ */
+export function presenceDotColors(theme: ResolvedTheme = useThemeStore.getState().resolved): Record<PresenceState, string> {
+  return theme === 'dark' ? PRESENCE_DOT_COLORS_DARK : PRESENCE_DOT_COLORS;
+}
+
 /**
  * 取三态圆点颜色。hidden / null 返回 null（调用方不画点）。
  * @param state 已解析出的在场状态
+ * @param theme 实际生效主题；不传时读当前 resolved（见上方刷新 caveat）
  */
-export function presenceDotColor(state: ResolvedPresence): string | null {
+export function presenceDotColor(state: ResolvedPresence, theme?: ResolvedTheme): string | null {
   if (state === 'online' || state === 'away' || state === 'offline') {
-    return PRESENCE_DOT_COLORS[state];
+    return presenceDotColors(theme)[state];
+  }
+  return null;
+}
+
+/** 三态色表 hook：订阅 resolved，主题切换时组件自动重渲染取新色表 */
+export function usePresenceDotColors(): Record<PresenceState, string> {
+  const resolved = useThemeStore((s) => s.resolved);
+  return presenceDotColors(resolved);
+}
+
+/** 圆点颜色 hook：订阅 resolved，主题切换时圆点即时换色（hidden / null 返回 null） */
+export function usePresenceDotColor(state: ResolvedPresence): string | null {
+  const colors = usePresenceDotColors();
+  if (state === 'online' || state === 'away' || state === 'offline') {
+    return colors[state];
   }
   return null;
 }

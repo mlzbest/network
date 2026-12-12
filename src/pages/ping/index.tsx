@@ -25,6 +25,7 @@ import { clearDiagHistory, getDiagHistory, saveDiagSnapshot } from '@/lib/diag-h
 import type { DiagSnapshot } from '@/lib/diag-history';
 import { getWindowInfo } from '@/lib/system-info';
 import ErrorBoundary from '@/components/error-boundary';
+import { useThemeClass } from '@/store/theme-store';
 
 type ResultsMap = Partial<Record<ServerItemKey, DiagnoseResult>>;
 
@@ -49,6 +50,7 @@ const LAYER_LEGEND: Array<{ groupKey: string; name: string; desc: string }> = [
 const CRED_LOGIN_TIMEOUT_MS = 10000;
 
 export default function PingPage() {
+  const themeClass = useThemeClass();
   const [inputValue, setInputValue] = useState('');
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<ResultsMap>({});
@@ -447,7 +449,7 @@ export default function PingPage() {
 
   return (
     <ErrorBoundary route="pages/ping/index">
-    <View className="min-h-screen bg-background flex flex-col px-4 py-6" style={{ paddingTop: `${statusBarHeight + 16}px` }}>
+    <View className={`min-h-screen bg-background flex flex-col px-4 py-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
       {/* 标题（custom 导航栏下自绘；标题短，直接全屏居中，无需按胶囊留白） */}
       <Text className="text-2xl font-bold text-foreground mb-1 text-center" style={{ paddingLeft: `${capsuleRightPadding}px`, paddingRight: `${capsuleRightPadding}px` }}>网络诊断台</Text>
       <Text className="text-muted-foreground text-xs mb-5 text-center leading-relaxed">
@@ -485,12 +487,11 @@ export default function PingPage() {
       <View className="flex flex-row mb-4">
         {running ? (
           <View
-            className="flex-1 rounded-lg py-3 flex flex-row items-center justify-center mr-2 border"
-            style={{ borderColor: 'rgba(220, 38, 38, 0.4)', backgroundColor: 'rgba(220, 38, 38, 0.08)' }}
+            className="flex-1 rounded-lg py-3 flex flex-row items-center justify-center mr-2 border border-destructive-border bg-destructive-soft"
             onClick={handleStop}
           >
-            <View className="i-lucide-square w-4 h-4 mr-1" style={{ color: '#dc2626' }} />
-            <Text className="text-sm font-medium leading-none" style={{ color: '#dc2626' }}>
+            <View className="i-lucide-square w-4 h-4 mr-1 text-destructive" />
+            <Text className="text-sm font-medium leading-none text-destructive">
               停止诊断（已完成 {doneCount}/{DIAGNOSE_ITEMS.length}）
             </Text>
           </View>
@@ -505,8 +506,7 @@ export default function PingPage() {
         )}
         {/* 批量诊断按钮：浅色描边块，与主按钮的实心块形成主次层级 */}
         <View
-          className={`px-4 rounded-lg flex flex-row items-center justify-center border border-border ${running ? 'opacity-50' : ''}`}
-          style={{ backgroundColor: 'rgba(14, 165, 233, 0.08)' }}
+          className={`px-4 rounded-lg flex flex-row items-center justify-center border border-border bg-primary-soft ${running ? 'opacity-50' : ''}`}
           onClick={() => !running && handleOpenBatchDiag()}
         >
           <View className="i-lucide-list-checks w-4 h-4 text-primary mr-1" />
@@ -549,19 +549,19 @@ export default function PingPage() {
         {started && (
           <View className="bg-card border border-border rounded-lg px-4 py-3 mb-4 flex flex-row items-center">
             <View className="flex flex-row items-center mr-4">
-              <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#16a34a' }} />
+              <View className="w-2 h-2 rounded-full mr-1 bg-success" />
               <Text className="text-xs text-muted-foreground">通过 {statusCounts.pass ?? 0}</Text>
             </View>
             <View className="flex flex-row items-center mr-4">
-              <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#d97706' }} />
+              <View className="w-2 h-2 rounded-full mr-1 bg-warning" />
               <Text className="text-xs text-muted-foreground">警告 {statusCounts.warn ?? 0}</Text>
             </View>
             <View className="flex flex-row items-center mr-4">
-              <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#dc2626' }} />
+              <View className="w-2 h-2 rounded-full mr-1 bg-destructive" />
               <Text className="text-xs text-muted-foreground">失败 {statusCounts.fail ?? 0}</Text>
             </View>
             <View className="flex flex-row items-center">
-              <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#64748b' }} />
+              <View className="w-2 h-2 rounded-full mr-1 bg-muted-foreground" />
               <Text className="text-xs text-muted-foreground">其他 {(statusCounts.na ?? 0) + (statusCounts.unsupported ?? 0)}</Text>
             </View>
           </View>
@@ -595,10 +595,10 @@ export default function PingPage() {
 
         {/* 结论与建议 */}
         {started && !running && (
-          /* 边框色为状态语义色（告警橙/成功绿），非中性边框，刻意保留 inline rgba（小程序不支持 bg/border 透明度简写） */
+          /* 边框色为状态语义色（告警橙/成功绿），非中性边框；动态二选一走 inline var(--*-border) token（小程序不支持 bg/border 透明度简写） */
           <View
             className="bg-card border border-border rounded-lg p-4 mt-1"
-            style={{ borderColor: conclusion ? 'rgba(217, 119, 6, 0.4)' : 'rgba(22, 163, 74, 0.4)' }}
+            style={{ borderColor: conclusion ? 'var(--warning-border, rgba(217, 119, 6, 0.4))' : 'var(--success-border, rgba(22, 163, 74, 0.4))' }}
           >
             <View className="flex flex-row items-center justify-between mb-2">
               <Text className="text-foreground text-sm font-bold">诊断结论</Text>
@@ -622,10 +622,10 @@ export default function PingPage() {
                       <View className="flex flex-row items-center mb-1">
                         <View
                           className="w-2 h-2 rounded-full mr-2"
-                          style={{ backgroundColor: iss.status === 'fail' ? '#dc2626' : '#d97706' }}
+                          style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}
                         />
                         <Text className="text-foreground text-xs font-bold mr-2">{iss.label}</Text>
-                        <Text className="text-xs" style={{ color: iss.status === 'fail' ? '#dc2626' : '#d97706' }}>
+                        <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}>
                           {iss.status === 'fail' ? '失败' : '告警'}
                         </Text>
                       </View>
@@ -642,7 +642,7 @@ export default function PingPage() {
                     <Text className="text-foreground text-xs font-bold mb-1 block">已排除的层级</Text>
                     {conclusion.passedNotes.map((n) => (
                       <View key={n} className="flex flex-row items-start mb-1">
-                        <Text className="mr-2 text-xs" style={{ color: '#16a34a' }}>✓</Text>
+                        <Text className="mr-2 text-xs text-success">✓</Text>
                         <Text className="text-muted-foreground text-xs flex-1 leading-relaxed">{n}</Text>
                       </View>
                     ))}
@@ -651,7 +651,7 @@ export default function PingPage() {
               </View>
             ) : (
               <View>
-                <Text className="text-xs mb-2 block" style={{ color: '#16a34a' }}>
+                <Text className="text-xs mb-2 block text-success">
                   全部检测项未发现失败或告警，目标网络链路整体正常
                 </Text>
                 {conclusion === null && started && (
@@ -690,7 +690,7 @@ export default function PingPage() {
       {/* 复制失败降级弹层：页面内可选中文本，长按即可手动复制 */}
       {copyFallbackText !== '' && (
         <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', zIndex: 1000 }}
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', zIndex: 1000 }}
           onClick={() => setCopyFallbackText('')}
         >
           <View

@@ -35,9 +35,11 @@ import {
   formatPresenceLabel,
   formatPresenceSince,
   presenceDotColor,
+  presenceDotColors,
   resolvePresence,
   type ResolvedPresence,
 } from '@/lib/presence';
+import { useResolvedTheme } from '@/store/theme-store';
 import {
   CHECK_MESSAGE_DEFAULT_LIMIT,
   CHECK_MESSAGE_MAX_LIMIT,
@@ -184,10 +186,11 @@ interface SendConfirmState {
 }
 
 function statusColor(s: ItemStatus | 'waiting'): string {
-  if (s === 'fail') return '#dc2626';
-  if (s === 'warn') return '#d97706';
-  if (s === 'pass') return '#16a34a';
-  return '#64748b';
+  // 语义 token（深色自动提亮）：消费者均为 inline style，可直接吃 var()
+  if (s === 'fail') return 'var(--destructive, #dc2626)';
+  if (s === 'warn') return 'var(--warning, #d97706)';
+  if (s === 'pass') return 'var(--success, #16a34a)';
+  return 'var(--muted-foreground, #64748b)';
 }
 
 const STATUS_TEXT: Record<ItemStatus | 'waiting', string> = {
@@ -237,6 +240,9 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
   // 与 checkResult.lines 分开存：lines 是纯文本（可长按复制），状态需要单独上色，
   // 混进 lines 就只能是一行无色文字，达不到「和聊天页圆点配色一致」的要求。
   const [checkState, setCheckState] = useState<ResolvedPresence>(null);
+  // 在场圆点是 JS 色值（不吃 CSS 变量）：订阅 resolved 主题，系统/手动切换时即时重渲染取深色提亮色表
+  const resolvedTheme = useResolvedTheme();
+  const checkDotColor = presenceDotColor(checkState, resolvedTheme) ?? presenceDotColors(resolvedTheme).offline;
   // send 命令的发送前确认卡片：非 null 时渲染浮层，等用户点「确认发送」或「取消」。
   //
   // 【为什么必须有一道确认】send 是**写操作**——消息会真的落库、对方能看到、
@@ -1847,11 +1853,10 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
       <View className="flex flex-row mb-1">
         {pending || checkRunning ? (
           <View
-            className="flex-1 rounded-lg py-3 flex items-center justify-center border"
-            style={{ borderColor: 'rgba(220, 38, 38, 0.4)', backgroundColor: 'rgba(220, 38, 38, 0.08)' }}
+            className="flex-1 rounded-lg py-3 flex items-center justify-center border border-destructive-border bg-destructive-soft"
             onClick={handleStop}
           >
-            <Text className="text-sm font-medium leading-none" style={{ color: '#dc2626' }}>
+            <Text className="text-sm font-medium leading-none text-destructive">
               {checkRunning ? '查询中…' : '停止'}
             </Text>
           </View>
@@ -1867,8 +1872,8 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
         <View
           className="mt-3 rounded-lg px-3 py-3 border"
           style={{
-            borderColor: checkResult.ok ? 'rgba(22, 163, 74, 0.4)' : 'rgba(220, 38, 38, 0.4)',
-            backgroundColor: checkResult.ok ? 'rgba(22, 163, 74, 0.08)' : 'rgba(220, 38, 38, 0.08)',
+            borderColor: checkResult.ok ? 'var(--success-border, rgba(22, 163, 74, 0.4))' : 'var(--destructive-border, rgba(220, 38, 38, 0.4))',
+            backgroundColor: checkResult.ok ? 'var(--success-soft, rgba(22, 163, 74, 0.08))' : 'var(--destructive-soft, rgba(220, 38, 38, 0.08))',
           }}
         >
           <View className="flex flex-row items-center justify-between mb-2">
@@ -1877,16 +1882,16 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
                   放在标题左侧而非结果底部——状态是这块结果里最该一眼看到的信息，
                   沉在四行时间明细下面会被淹没。只在 online 子命令解析出状态时渲染，
                   其它子命令（message）没有状态语义。
-                  ⚠️ 小程序下 bg-foo/N 透明度类名会丢，圆点用 inline backgroundColor。 */}
+                  ⚠️ 圆点色按 resolved 主题选 JS 色表（presenceDotColor），用 inline backgroundColor。 */}
               {checkState !== null && (
                 <View
                   className="w-2 h-2 rounded-full mr-2"
-                  style={{ backgroundColor: presenceDotColor(checkState) ?? '#9ca3af' }}
+                  style={{ backgroundColor: checkDotColor }}
                 />
               )}
               <Text className="text-foreground text-xs font-bold flex-1">{checkResult.title}</Text>
               {checkState !== null && (
-                <Text className="text-xs font-medium ml-2" style={{ color: presenceDotColor(checkState) ?? '#9ca3af' }}>
+                <Text className="text-xs font-medium ml-2" style={{ color: checkDotColor }}>
                   {formatPresenceLabel(checkState) || '未知（无在场记录）'}
                 </Text>
               )}
@@ -2035,14 +2040,14 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
              差值算法在打断后会跳变，而「已录了几秒」用户只关心大致进度。 */}
       {isRecording && (
         <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.6)', zIndex: 1100 }}
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', zIndex: 1100 }}
         >
           <View
             className="bg-card rounded-xl p-4 mx-6"
             style={{ position: 'absolute', top: '22%', left: 0, right: 0 }}
           >
             <View className="flex flex-row items-center justify-center mb-3">
-              <View className="i-lucide-mic w-6 h-6 mr-2" style={{ color: '#dc2626' }} />
+              <View className="i-lucide-mic w-6 h-6 mr-2 text-destructive" />
               <Text className="text-foreground text-sm font-bold">正在录音</Text>
             </View>
             <Text className="text-foreground text-2xl font-bold block text-center mb-1">{recordingSeconds}s</Text>
@@ -2075,7 +2080,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
              让用户清楚点下去会发生什么。 */}
       {sendConfirm !== null && (
         <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', zIndex: 1000 }}
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', zIndex: 1000 }}
           onClick={cancelSend}
         >
           <View
@@ -2157,7 +2162,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
       {/* 复制失败降级弹层：页面内可选中文本，长按即可手动复制 */}
       {copyFallbackText !== '' && (
         <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', zIndex: 1000 }}
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))', zIndex: 1000 }}
           onClick={() => setCopyFallbackText('')}
         >
           <View

@@ -3,6 +3,7 @@ import Taro, { useRouter } from '@tarojs/taro';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ErrorBoundary from '@/components/error-boundary';
 import PrivacyShield from '@/components/privacy-shield';
+import { useResolvedTheme, useThemeClass, type ResolvedTheme } from '@/store/theme-store';
 import {
   backfillLocationNames,
   listAllLocationHistory,
@@ -11,7 +12,7 @@ import {
   type LocationHistoryRow,
 } from '@/api/profiles';
 import { formatCheckTime, type CheckTrackPoint } from '@/lib/check-command';
-import { cstDayKey, DAY_COLORS, toMapPoints, trackBounds } from '@/lib/location-track';
+import { cstDayKey, toMapPoints, trackBounds } from '@/lib/location-track';
 import { getWindowInfo } from '@/lib/system-info';
 import { logDbg, logWarn } from '@/lib/logger';
 import dotPin from '../../assets/track-dot.png';
@@ -50,9 +51,18 @@ const DOT_PIN = dotPin as unknown as string;
 /** 圆点尺寸（px）：比图钉小，避免盖住相邻地点 */
 const DOT_SIZE = 12;
 
-/** 我 / TA 的配色：与清单里的色块同源，保证「地图上的点」与「清单里的行」一眼对得上 */
-const MINE_COLOR = '#2563eb';
-const PEER_COLOR = '#f97316';
+/**
+ * 我 / TA / 共同地点的配色：与清单里的色块同源，保证「地图上的点」与「清单里的行」一眼对得上。
+ *
+ * marker label 是原生地图覆盖物 JS 色值，不吃 CSS 变量，故按 resolved 主题选色表：
+ * 深色提亮一档（mine=info 深色值、shared=success 深色值、peer 橙提亮），
+ * 保证深色地图底图上仍可辨。⚠️ 地图底图跟随系统主题、此处跟随 resolved（含手动
+ * 覆盖），两者不一致时优先与图例/清单同源。
+ */
+const SIDE_COLORS: Record<ResolvedTheme, { mine: string; peer: string; shared: string }> = {
+  light: { mine: '#2563eb', peer: '#f97316', shared: '#16a34a' },
+  dark: { mine: '#60a5fa', peer: '#fb923c', shared: '#4ade80' },
+};
 
 /**
  * 带地名的地点。
@@ -77,17 +87,22 @@ interface PlacePoint extends CheckTrackPoint {
  * TS 直接报「missing the following properties」。运行时这些字段其实都有默认值，
  * 但类型层面必须写全，所以抽成工厂函数避免多处重复。
  */
-function pinCallout(content: string) {
+function pinCallout(content: string, theme: ResolvedTheme) {
+  // 原生 callout 不吃 CSS 变量：按 resolved 主题选色（值对齐 --foreground/--border/--popover）
+  const c =
+    theme === 'dark'
+      ? { color: '#f4f4f5', borderColor: '#2e333d', bgColor: '#1f222a' }
+      : { color: '#0f172a', borderColor: '#e2e8f0', bgColor: '#ffffff' };
   return {
     content,
-    color: '#0f172a',
+    color: c.color,
     fontSize: 11,
     anchorX: 0,
     anchorY: 0,
     borderRadius: 6,
     borderWidth: 0,
-    borderColor: '#e2e8f0',
-    bgColor: '#ffffff',
+    borderColor: c.borderColor,
+    bgColor: c.bgColor,
     padding: 4,
     display: 'BYCLICK' as const,
     textAlign: 'center' as const,
@@ -178,6 +193,10 @@ function formatStaySpan(ms: number): string {
 }
 
 export default function LocationTrackPage() {
+  const themeClass = useThemeClass();
+  // 地图覆盖物 JS 色值按 resolved 选表（订阅之，主题切换时 markers/图例即时换色）
+  const resolvedTheme = useResolvedTheme();
+  const sideColors = SIDE_COLORS[resolvedTheme];
   const router = useRouter();
   const sysInfo = getWindowInfo();
   const statusBarHeight = sysInfo.statusBarHeight ?? 20;
@@ -499,6 +518,7 @@ export default function LocationTrackPage() {
       anchor: { x: 0.5, y: 0.5 },
       label: {
         content: '',
+        // 空内容占位字色：恒白（压在饱和色 label 背景上，双主题同理），非主题色
         color: '#ffffff',
         fontSize: 1,
         anchorX: 0,
@@ -511,7 +531,7 @@ export default function LocationTrackPage() {
         textAlign: 'center' as const,
       },
       // 气泡里带地名：地图上点开一个点，第一眼要看到「这是哪」，坐标只是补充
-      callout: pinCallout(`${who} · ${p.name || '未知地点'}\n${formatCheckTime(p.recordedAt)}`),
+      callout: pinCallout(`${who} · ${p.name || '未知地点'}\n${formatCheckTime(p.recordedAt)}`, resolvedTheme),
     });
 
     const sharedKeys: Record<string, true> = {};
@@ -520,16 +540,16 @@ export default function LocationTrackPage() {
     const list: ReturnType<typeof mk>[] = [];
     minePlaces.forEach((p, i) => {
       const shared = sharedKeys[`${p.lat.toFixed(3)},${p.lng.toFixed(3)}`];
-      list.push(mk(p, 1000 + i, shared ? '#16a34a' : MINE_COLOR, shared ? '共同' : '我'));
+      list.push(mk(p, 1000 + i, shared ? sideColors.shared : sideColors.mine, shared ? '共同' : '我'));
     });
     peerPlaces.forEach((p, i) => {
       const shared = sharedKeys[`${p.lat.toFixed(3)},${p.lng.toFixed(3)}`];
       // 重合地点只画一次（上面「我」那轮已画成绿色），避免两个点完全叠在一起
       if (shared) return;
-      list.push(mk(p, 2000 + i, PEER_COLOR, params.peerName));
+      list.push(mk(p, 2000 + i, sideColors.peer, params.peerName));
     });
     return list;
-  }, [minePlaces, peerPlaces, sharedPlaces, params.peerName]);
+  }, [minePlaces, peerPlaces, sharedPlaces, params.peerName, sideColors, resolvedTheme]);
 
   /** 地图范围：用双方去重后的点一起算，保证两边都在视野内 */
   const bounds = useMemo(
@@ -577,10 +597,7 @@ export default function LocationTrackPage() {
                   {p.name || '未知地点'}
                 </Text>
                 {/* 停留时长：只有 1 次采样时没有跨度可言，明确写「仅 1 次记录」而不是「0 分钟」 */}
-                <View
-                  className="ml-2 px-1 rounded-sm"
-                  style={{ backgroundColor: 'rgba(100,116,139,0.12)' }}
-                >
+                <View className="ml-2 px-1 rounded-sm bg-muted">
                   <Text className="text-xs text-muted-foreground leading-relaxed">
                     {span !== undefined ? `停留${formatStaySpan(span)}` : '仅 1 次记录'}
                   </Text>
@@ -604,7 +621,7 @@ export default function LocationTrackPage() {
     <ErrorBoundary route="pages/location-track/index">
       <PrivacyShield>
         <View
-          className="min-h-screen bg-background flex flex-col"
+          className={`min-h-screen bg-background flex flex-col ${themeClass}`}
           style={{ paddingTop: `${statusBarHeight + 12}px` }}
         >
           {/* 顶栏：返回 + 标题（custom 导航栏自绘，右侧做胶囊避让） */}
@@ -714,24 +731,24 @@ export default function LocationTrackPage() {
               {/* 图例：颜色 ↔ 谁。地图上两种颜色，靠它才能读懂 */}
               <View className="px-4 mt-3 flex flex-row flex-wrap">
                 <View className="flex flex-row items-center mr-4">
-                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: MINE_COLOR }} />
+                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: sideColors.mine }} />
                   <Text className="text-xs text-muted-foreground leading-none">我</Text>
                 </View>
                 <View className="flex flex-row items-center mr-4">
-                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: PEER_COLOR }} />
+                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: sideColors.peer }} />
                   <Text className="text-xs text-muted-foreground leading-none">
                     {params.peerName}
                   </Text>
                 </View>
                 <View className="flex flex-row items-center">
-                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: '#16a34a' }} />
+                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: sideColors.shared }} />
                   <Text className="text-xs text-muted-foreground leading-none">共同去过</Text>
                 </View>
               </View>
 
               {/* 双方清单：地名优先、地址次之、坐标兜底；按最近一次时间倒序 */}
-              {renderPlaceList(minePlaces, MINE_COLOR, '我', mineSpans)}
-              {renderPlaceList(peerPlaces, PEER_COLOR, params.peerName, peerSpans)}
+              {renderPlaceList(minePlaces, sideColors.mine, '我', mineSpans)}
+              {renderPlaceList(peerPlaces, sideColors.peer, params.peerName, peerSpans)}
 
               <View className="px-4 mt-3 mb-6">
                 <Text className="text-xs text-muted-foreground leading-relaxed">

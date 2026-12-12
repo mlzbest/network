@@ -8,6 +8,7 @@ import { getWindowInfo } from '@/lib/system-info';
 import { markChatExit } from '@/lib/secret-entry';
 import { reportPresence } from '@/lib/presence';
 import ErrorBoundary from '@/components/error-boundary';
+import { useThemeClass } from '@/store/theme-store';
 
 /**
  * 批量诊断独立页：从 ping 页输入区「多个地址一起测？」入口 navigateTo 进入。
@@ -19,6 +20,7 @@ import ErrorBoundary from '@/components/error-boundary';
  * 若用户之后手动返回 ping 页，可自动回填该目标并跑一次全量诊断（take 后即焚）。
  */
 export default function BatchDiagPage() {
+  const themeClass = useThemeClass();
   const sysInfo = getWindowInfo();
   const statusBarHeight = sysInfo.statusBarHeight ?? 20;
   const isWeappEnv = Taro.getEnv() === Taro.ENV_TYPE.WEAPP;
@@ -58,7 +60,7 @@ export default function BatchDiagPage() {
 
   return (
     <ErrorBoundary route="pages/batch-diag/index">
-    <View className="min-h-screen bg-background flex flex-col px-4 py-6" style={{ paddingTop: `${statusBarHeight + 16}px` }}>
+    <View className={`min-h-screen bg-background flex flex-col px-4 py-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
       {/* 顶部：返回 + 标题（custom 导航栏自绘） */}
       <View className="flex flex-row items-center mb-1" style={{ paddingRight: `${capsuleRightPadding}px` }}>
         <View

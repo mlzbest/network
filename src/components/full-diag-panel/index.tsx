@@ -176,11 +176,10 @@ export default function FullDiagPanel({ target, onClose }: Props) {
       <View className="flex flex-row mb-3">
         {running ? (
           <View
-            className="flex-1 rounded-lg py-3 flex items-center justify-center mr-2 border"
-            style={{ borderColor: 'rgba(220, 38, 38, 0.4)', backgroundColor: 'rgba(220, 38, 38, 0.08)' }}
+            className="flex-1 rounded-lg py-3 flex items-center justify-center mr-2 border border-destructive-border bg-destructive-soft"
             onClick={handleStop}
           >
-            <Text className="text-sm font-medium leading-none" style={{ color: '#dc2626' }}>
+            <Text className="text-sm font-medium leading-none text-destructive">
               停止（已完成 {doneCount}/{DIAGNOSE_ITEMS.length}）
             </Text>
           </View>
@@ -190,8 +189,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
           </View>
         )}
         <View
-          className={`px-4 rounded-lg flex items-center justify-center border border-border ${running ? 'opacity-50' : ''}`}
-          style={{ backgroundColor: 'rgba(14, 165, 233, 0.08)' }}
+          className={`px-4 rounded-lg flex items-center justify-center border border-border bg-primary-soft ${running ? 'opacity-50' : ''}`}
           onClick={() => !running && void startFullDiagnose(true)}
         >
           <Text className="text-primary text-sm leading-none">强制重测</Text>
@@ -205,21 +203,21 @@ export default function FullDiagPanel({ target, onClose }: Props) {
         <View>
           {/* 概览条 */}
           {started && (
-        <View className="rounded-lg px-3 py-2 mb-3 flex flex-row items-center border border-border" style={{ backgroundColor: 'rgba(14, 165, 233, 0.04)' }}>
+        <View className="rounded-lg px-3 py-2 mb-3 flex flex-row items-center border border-border bg-primary-soft">
           <View className="flex flex-row items-center mr-3">
-            <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#16a34a' }} />
+            <View className="w-2 h-2 rounded-full mr-1 bg-success" />
             <Text className="text-xs text-muted-foreground">通过 {statusCounts.pass ?? 0}</Text>
           </View>
           <View className="flex flex-row items-center mr-3">
-            <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#d97706' }} />
+            <View className="w-2 h-2 rounded-full mr-1 bg-warning" />
             <Text className="text-xs text-muted-foreground">警告 {statusCounts.warn ?? 0}</Text>
           </View>
           <View className="flex flex-row items-center mr-3">
-            <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#dc2626' }} />
+            <View className="w-2 h-2 rounded-full mr-1 bg-destructive" />
             <Text className="text-xs text-muted-foreground">失败 {statusCounts.fail ?? 0}</Text>
           </View>
           <View className="flex flex-row items-center">
-            <View className="w-2 h-2 rounded-full mr-1" style={{ backgroundColor: '#64748b' }} />
+            <View className="w-2 h-2 rounded-full mr-1 bg-muted-foreground" />
             <Text className="text-xs text-muted-foreground">其他 {(statusCounts.na ?? 0) + (statusCounts.unsupported ?? 0)}</Text>
           </View>
         </View>
@@ -254,7 +252,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
       {started && !running && (
         <View
           className="bg-card border rounded-lg p-4 mt-1"
-          style={{ borderColor: conclusion ? 'rgba(217, 119, 6, 0.4)' : 'rgba(22, 163, 74, 0.4)' }}
+          style={{ borderColor: conclusion ? 'var(--warning-border, rgba(217, 119, 6, 0.4))' : 'var(--success-border, rgba(22, 163, 74, 0.4))' }}
         >
           <Text className="text-foreground text-sm font-bold mb-2 block">诊断结论</Text>
           {conclusion ? (
@@ -270,10 +268,10 @@ export default function FullDiagPanel({ target, onClose }: Props) {
                     <View className="flex flex-row items-center mb-1">
                       <View
                         className="w-2 h-2 rounded-full mr-2"
-                        style={{ backgroundColor: iss.status === 'fail' ? '#dc2626' : '#d97706' }}
+                        style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}
                       />
                       <Text className="text-foreground text-xs font-bold mr-2">{iss.label}</Text>
-                      <Text className="text-xs" style={{ color: iss.status === 'fail' ? '#dc2626' : '#d97706' }}>
+                      <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}>
                         {iss.status === 'fail' ? '失败' : '告警'}
                       </Text>
                     </View>
@@ -290,7 +288,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
                   <Text className="text-foreground text-xs font-bold mb-1 block">已排除的层级</Text>
                   {conclusion.passedNotes.map((n) => (
                     <View key={n} className="flex flex-row items-start mb-1">
-                      <Text className="mr-2 text-xs" style={{ color: '#16a34a' }}>✓</Text>
+                      <Text className="mr-2 text-xs text-success">✓</Text>
                       <Text className="text-muted-foreground text-xs flex-1 leading-relaxed">{n}</Text>
                     </View>
                   ))}
@@ -299,7 +297,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
             </View>
           ) : (
             <View>
-              <Text className="text-xs mb-2 block" style={{ color: '#16a34a' }}>
+              <Text className="text-xs mb-2 block text-success">
                 全部检测项未发现失败或告警，目标网络链路整体正常
               </Text>
               <Text className="text-muted-foreground text-xs leading-relaxed">

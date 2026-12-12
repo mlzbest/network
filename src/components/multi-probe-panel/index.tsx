@@ -50,8 +50,9 @@ function extractNodes(result: DiagnoseResult): ProbeNode[] {
 }
 
 function nodeDotColor(n: ProbeNode): string {
-  if (n.error) return '#dc2626';
-  return n.ips.length > 0 ? '#16a34a' : '#d97706';
+  // 语义 token（深色自动提亮）：消费者为 inline style，可直接吃 var()
+  if (n.error) return 'var(--destructive, #dc2626)';
+  return n.ips.length > 0 ? 'var(--success, #16a34a)' : 'var(--warning, #d97706)';
 }
 
 /** 从 detail.thirdParty 中安全取出第三方拨测结果 */
@@ -97,7 +98,7 @@ export default function MultiProbePanel({ result }: Props) {
         <View className="space-y-3">
           {thirdParty.probes.map((p, idx) => {
             const loss = p.lostRate ?? 0;
-            const dot = p.pingTime === undefined ? '#d97706' : loss > 0 ? '#dc2626' : '#16a34a';
+            const dot = p.pingTime === undefined ? 'var(--warning, #d97706)' : loss > 0 ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)';
             return (
               <View key={`${p.region}-${p.isp}-${idx}`} className="flex flex-row items-start">
                 <View className="flex flex-row items-center mr-3" style={{ minWidth: '150px' }}>
@@ -111,7 +112,7 @@ export default function MultiProbePanel({ result }: Props) {
                 </View>
                 <View className="flex-1 flex flex-row flex-wrap items-center">
                   {p.dnsIp ? (
-                    <View className="px-2 py-1 rounded mr-2" style={{ backgroundColor: 'rgba(14, 165, 233, 0.08)' }}>
+                    <View className="px-2 py-1 rounded mr-2 bg-primary-soft">
                       <Text className="text-primary text-xs">{p.dnsIp}</Text>
                     </View>
                   ) : null}
@@ -149,11 +150,7 @@ export default function MultiProbePanel({ result }: Props) {
                     {n.ips.map((ip) => {
                       const geo = n.ipGeo?.[ip];
                       return (
-                        <View
-                          key={ip}
-                          className="px-2 py-1 rounded mr-2 mb-1"
-                          style={{ backgroundColor: 'rgba(14, 165, 233, 0.08)' }}
-                        >
+                        <View key={ip} className="px-2 py-1 rounded mr-2 mb-1 bg-primary-soft">
                           <Text className="text-primary text-xs">{ip}</Text>
                           {geo ? (
                             <Text className="text-muted-foreground text-xs block">{geoLabel(geo)}</Text>

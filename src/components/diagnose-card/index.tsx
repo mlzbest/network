@@ -18,19 +18,19 @@ const STATUS_LABEL: Record<ItemStatus, string> = {
   unsupported: '不支持',
 };
 
-/** 状态徽标配色（小程序下半透明背景需 inline rgba，不能用 bg-token/透明度类） */
+/** 状态徽标配色：语义 token（-soft 弱底 + 状态色文字，深色自动提亮；原 0.12 弱底归 -soft） */
 function badgeStyle(status: ItemStatus): { backgroundColor: string; color: string } {
   switch (status) {
     case 'pass':
-      return { backgroundColor: 'rgba(22, 163, 74, 0.12)', color: '#16a34a' };
+      return { backgroundColor: 'var(--success-soft, rgba(22, 163, 74, 0.12))', color: 'var(--success, #16a34a)' };
     case 'warn':
-      return { backgroundColor: 'rgba(217, 119, 6, 0.12)', color: '#d97706' };
+      return { backgroundColor: 'var(--warning-soft, rgba(217, 119, 6, 0.12))', color: 'var(--warning, #d97706)' };
     case 'fail':
-      return { backgroundColor: 'rgba(220, 38, 38, 0.12)', color: '#dc2626' };
+      return { backgroundColor: 'var(--destructive-soft, rgba(220, 38, 38, 0.12))', color: 'var(--destructive, #dc2626)' };
     case 'unsupported':
-      return { backgroundColor: 'rgba(100, 116, 139, 0.12)', color: '#64748b' };
+      return { backgroundColor: 'var(--muted, #f1f5f9)', color: 'var(--muted-foreground, #64748b)' };
     default:
-      return { backgroundColor: 'rgba(14, 165, 233, 0.12)', color: '#0ea5e9' };
+      return { backgroundColor: 'var(--primary-soft, rgba(14, 165, 233, 0.12))', color: 'var(--primary, #0ea5e9)' };
   }
 }
 
@@ -79,8 +79,7 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
         <View className="flex flex-row items-center">
           {!loading && result && (
             <View
-              className="px-3 py-2 rounded-md mr-2"
-              style={{ backgroundColor: 'rgba(14, 165, 233, 0.08)' }}
+              className="px-3 py-2 rounded-md mr-2 bg-primary-soft"
               onClick={(e) => {
                 e.stopPropagation();
                 onRetry();
@@ -99,7 +98,7 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
 
       {/* 结论行 */}
       <View className="px-4 pb-3">
-        <Text className={`text-xs ${status === 'fail' ? 'text-destructive' : status === 'warn' ? 'text-amber-600' : 'text-muted-foreground'}`}>
+        <Text className={`text-xs ${status === 'fail' ? 'text-destructive' : status === 'warn' ? 'text-warning' : 'text-muted-foreground'}`}>
           {summary}
         </Text>
         {result && !loading && result.durationMs > 0 && (

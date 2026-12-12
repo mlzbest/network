@@ -1,4 +1,5 @@
 import type { CheckTrackPoint } from '@/lib/check-command';
+import { useThemeStore, type ResolvedTheme } from '@/store/theme-store';
 
 /**
  * 轨迹抽稀上限：超过这个点数就等间隔降采样。
@@ -97,13 +98,41 @@ export const DAY_COLORS = [
   '#14b8a6', // 青
 ] as const;
 
+/**
+ * 深色版调色板：同色相整体提亮一档。
+ *
+ * 【为什么需要】轨迹线是地图覆盖物 JS 色值，不吃 CSS 变量；深色地图底图上
+ * 浅色版的中明度色（尤其紫/红/青）会糊进底图。提亮后与深色底图拉开明度差，
+ * 相邻色相间隔不变。⚠️ 地图底图跟随**系统**主题、页面 token 跟随 resolved
+ * （含手动覆盖），两者不一致时（手动浅色 + 系统深色）线色按 resolved 选，
+ * 与图例色块保持同源优先于与底图的对比度。
+ */
+export const DAY_COLORS_DARK = [
+  '#38bdf8', // 天蓝（提亮）
+  '#fb923c', // 橙（提亮）
+  '#a78bfa', // 紫（提亮）
+  '#34d399', // 翠绿（提亮）
+  '#f87171', // 红（提亮）
+  '#facc15', // 黄（提亮）
+  '#f472b6', // 粉（提亮）
+  '#2dd4bf', // 青（提亮）
+] as const;
+
+/**
+ * 按主题取按天调色板。不传 theme 时读当前 resolved（纯函数场景）；
+ * React 组件应传入 useResolvedTheme() 的订阅值，保证主题切换时重渲染换色。
+ */
+export function dayColors(theme: ResolvedTheme = useThemeStore.getState().resolved): readonly string[] {
+  return theme === 'dark' ? DAY_COLORS_DARK : DAY_COLORS;
+}
+
 /** 一天的分段：同一天的点 + 该天在调色板里的颜色 */
 export interface TrackDaySegment {
   /** 日期键 `YYYY-MM-DD`（东八区） */
   day: string;
   /** 该天的点（按时间升序） */
   points: CheckTrackPoint[];
-  /** 折线颜色（`DAY_COLORS` 循环取） */
+  /** 折线颜色（按主题调色板循环取，见 `dayColors`） */
   color: string;
 }
 
@@ -138,14 +167,15 @@ export function cstDayKey(iso: string): string {
  * ⚠️ 输入必须已按时间升序（`listLocationHistoryBetween` 保证），否则同一天的点会被
  * 拆成多段、颜色也会错位。
  */
-export function splitTrackByDay(points: CheckTrackPoint[]): TrackDaySegment[] {
+export function splitTrackByDay(points: CheckTrackPoint[], theme?: ResolvedTheme): TrackDaySegment[] {
+  const palette = dayColors(theme);
   const segments: TrackDaySegment[] = [];
   let current: TrackDaySegment | null = null;
   for (const p of points) {
     const day = cstDayKey(p.recordedAt);
     if (!day) continue;
     if (!current || current.day !== day) {
-      current = { day, points: [], color: DAY_COLORS[segments.length % DAY_COLORS.length] };
+      current = { day, points: [], color: palette[segments.length % palette.length] };
       segments.push(current);
     }
     current.points.push(p);

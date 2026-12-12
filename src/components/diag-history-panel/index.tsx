@@ -22,10 +22,11 @@ const STATUS_TEXT: Record<ItemStatus | 'none', string> = {
 };
 
 function statusColor(s: ItemStatus | 'none'): string {
-  if (s === 'fail') return '#dc2626';
-  if (s === 'warn') return '#d97706';
-  if (s === 'pass') return '#16a34a';
-  return '#64748b';
+  // 语义 token（深色自动提亮）：消费者为 inline style，可直接吃 var()
+  if (s === 'fail') return 'var(--destructive, #dc2626)';
+  if (s === 'warn') return 'var(--warning, #d97706)';
+  if (s === 'pass') return 'var(--success, #16a34a)';
+  return 'var(--muted-foreground, #64748b)';
 }
 
 function titleOf(key: ServerItemKey): string {
@@ -83,7 +84,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
             {latest.avgMs !== undefined ? `${latest.avgMs}ms` : '--'}
           </Text>
           {prev && (
-            <Text className="text-xs" style={{ color: (latest.avgMs ?? 0) > (prev.avgMs ?? 0) ? '#dc2626' : '#16a34a' }}>
+            <Text className="text-xs" style={{ color: (latest.avgMs ?? 0) > (prev.avgMs ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)' }}>
               较{idx === 1 ? '上次' : '所选'} {trendText(latest.avgMs, prev.avgMs, 'ms')}
             </Text>
           )}
@@ -94,7 +95,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
             {latest.lossPct !== undefined ? `${latest.lossPct}%` : '--'}
           </Text>
           {prev && (
-            <Text className="text-xs" style={{ color: (latest.lossPct ?? 0) > (prev.lossPct ?? 0) ? '#dc2626' : '#16a34a' }}>
+            <Text className="text-xs" style={{ color: (latest.lossPct ?? 0) > (prev.lossPct ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)' }}>
               较{idx === 1 ? '上次' : '所选'} {trendText(latest.lossPct, prev.lossPct, '%')}
             </Text>
           )}
@@ -115,7 +116,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
           ))}
           {improved.map((d) => (
             <View key={d.key} className="flex flex-row items-center mb-1">
-              <View className="w-2 h-2 rounded-full mr-2" style={{ backgroundColor: '#16a34a' }} />
+              <View className="w-2 h-2 rounded-full mr-2 bg-success" />
               <Text className="text-foreground text-xs flex-1 leading-relaxed">
                 {titleOf(d.key)}：{STATUS_TEXT[d.from]} → 已恢复
               </Text>
@@ -142,7 +143,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
           >
             <Text className="text-muted-foreground text-xs mr-3" style={{ minWidth: '72px' }}>{relTimeLabel(h.at)}</Text>
             <Text className="text-foreground text-xs mr-3">{h.avgMs !== undefined ? `${h.avgMs}ms` : '--'}</Text>
-            <Text className="text-xs" style={{ color: fails > 0 ? '#dc2626' : warns > 0 ? '#d97706' : '#16a34a' }}>
+            <Text className="text-xs" style={{ color: fails > 0 ? 'var(--destructive, #dc2626)' : warns > 0 ? 'var(--warning, #d97706)' : 'var(--success, #16a34a)' }}>
               {fails > 0 ? `${fails} 项失败` : warns > 0 ? `${warns} 项告警` : '全部正常'}
             </Text>
             {isLatest ? (

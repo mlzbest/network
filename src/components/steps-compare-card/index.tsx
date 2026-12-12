@@ -348,8 +348,8 @@ export default function StepsCompareCard(props: {
                 className="px-3 py-2 rounded-md mr-2 active:opacity-80"
                 style={
                   o.days === days
-                    ? { backgroundColor: 'rgba(37, 99, 235, 0.12)' }
-                    : { backgroundColor: 'rgba(120, 120, 128, 0.08)' }
+                    ? { backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.12))' }
+                    : { backgroundColor: 'var(--muted, #f1f5f9)' }
                 }
                 onClick={() => switchRange(o.days)}
               >
@@ -410,14 +410,14 @@ export default function StepsCompareCard(props: {
                     </View>
                     <View className="mt-1">
                       <View
-                        className="h-2 rounded-sm"
-                        style={{ width: `${Math.max(2, Math.round((r.me / maxSteps) * 100))}%`, backgroundColor: '#2563eb' }}
+                        className="h-2 rounded-sm bg-info"
+                        style={{ width: `${Math.max(2, Math.round((r.me / maxSteps) * 100))}%` }}
                       />
                     </View>
                     <View className="mt-1">
                       <View
-                        className="h-2 rounded-sm"
-                        style={{ width: `${Math.max(2, Math.round((r.ta / maxSteps) * 100))}%`, backgroundColor: 'rgba(120, 120, 128, 0.45)' }}
+                        className="h-2 rounded-sm bg-muted-foreground"
+                        style={{ width: `${Math.max(2, Math.round((r.ta / maxSteps) * 100))}%` }}
                       />
                     </View>
                   </View>
@@ -425,9 +425,9 @@ export default function StepsCompareCard(props: {
               </View>
 
               <View className="flex flex-row items-center mt-1">
-                <View className="w-3 h-2 rounded-sm mr-2" style={{ backgroundColor: '#2563eb' }} />
+                <View className="w-3 h-2 rounded-sm mr-2 bg-info" />
                 <Text className="text-xs text-muted-foreground leading-none mr-3">我 · 合计 {myTotal.toLocaleString()}</Text>
-                <View className="w-3 h-2 rounded-sm mr-2" style={{ backgroundColor: 'rgba(120, 120, 128, 0.45)' }} />
+                <View className="w-3 h-2 rounded-sm mr-2 bg-muted-foreground" />
                 <Text className="text-xs text-muted-foreground leading-none">{taLabel} · 合计 {peerTotal.toLocaleString()}</Text>
               </View>
 
@@ -460,7 +460,7 @@ export default function StepsCompareCard(props: {
                       ? 'flex flex-row items-center justify-center mt-3 py-2 rounded-md opacity-60'
                       : 'flex flex-row items-center justify-center mt-3 py-2 rounded-md active:opacity-70'
                   }
-                  style={{ backgroundColor: 'rgba(37, 99, 235, 0.12)' }}
+                  style={{ backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.12))' }}
                   onClick={handleRemind}
                 >
                   {reminding ? (
