@@ -7,18 +7,26 @@ import { logDbg, logWarn } from '../lib/logger';
 
 export type Profile = Database['public']['Tables']['profiles']['Row'];
 
+/**
+ * profiles 公开列清单（与 migration 20261212_213000 的列级 GRANT 对齐）。
+ * 禁止 select('*')：email/openid/unionid/recovery_* 已收回客户端 SELECT 权限，
+ * select('*') 会被 PostgREST 整单拒绝。email 仅在本人资料场景单独查询。
+ */
+export const PROFILE_PUBLIC_COLUMNS =
+  'id,username,nickname,avatar_url,created_at,hide_presence,last_active_at,last_lat,last_lng,last_location_at,last_login_at,last_logout_at,last_seen_boundary_at,presence_at,presence_state';
+
 /** 获取所有用户资料（用于用户列表选人发起聊天） */
 export async function listProfiles(): Promise<Profile[]> {
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('*')
+      .select(PROFILE_PUBLIC_COLUMNS)
       .order('created_at', { ascending: false });
     if (error) {
       console.warn('查询用户列表失败，降级为空数组:', error.message);
       return [];
     }
-    return data ?? [];
+    return (data ?? []) as unknown as Profile[];
   } catch (err) {
     // 云服务不可用(502/网络错误)时降级处理
     console.warn('查询用户列表异常，降级为空数组:', err);
@@ -36,11 +44,11 @@ export async function fetchProfilesByIds(ids: string[], force = false): Promise<
   if (uniq.length === 0) return [];
   const { data, error } = await supabase
     .from('profiles')
-    .select('*')
+    .select(PROFILE_PUBLIC_COLUMNS)
     .in('id', uniq);
   if (error) throw new Error(`查询用户资料失败: ${error.message}`);
   logDbg(`[profiles] 🌐 拉取 ${data?.length ?? 0}/${uniq.length} 份资料${force ? '（强制刷新）' : ''}`);
-  return data ?? [];
+  return (data ?? []) as unknown as Profile[];
 }
 
 /**
@@ -56,14 +64,14 @@ export async function fetchProfileByUsername(username: string): Promise<Profile 
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('*')
+      .select(PROFILE_PUBLIC_COLUMNS)
       .eq('username', name)
       .limit(1);
     if (error) {
       console.warn('[profiles] 按用户名查询失败:', error.message);
       return null;
     }
-    return data?.[0] ?? null;
+    return (data?.[0] ?? null) as unknown as Profile | null;
   } catch (err) {
     console.warn('[profiles] 按用户名查询异常:', err);
     return null;
@@ -79,11 +87,11 @@ export async function updateProfile(
     .from('profiles')
     .update(input)
     .eq('id', id)
-    .select('*')
+    .select(PROFILE_PUBLIC_COLUMNS)
     .single();
   if (error) throw new Error(`更新资料失败: ${error.message}`);
   if (!data) throw new Error('更新资料失败：可能被 RLS 策略拦截');
-  return data;
+  return data as unknown as Profile;
 }
 
 // 记录登录/下线时间的节流窗口：onAuthStateChange 在冷启动 getSession、

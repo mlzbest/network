@@ -75,6 +75,21 @@ async function sha256Hex(s: string): Promise<string> {
     .join('');
 }
 
+/**
+ * 找回验证码哈希（v2）：以服务端密钥为 pepper，存 `v2:<hex>`。
+ * 6 位数字码无盐 sha256 一旦泄露可秒级离线还原；pepper 取
+ * SUPABASE_SERVICE_ROLE_KEY（仅服务端持有），无需新增环境变量。
+ * 校验兼容旧版无盐哈希（过渡期存量验证码，TTL 仅 10 分钟）。
+ */
+async function recoveryCodeHash(code: string): Promise<string> {
+  return `v2:${await sha256Hex(`recovery:v2:${SERVICE_ROLE_KEY}:${code}`)}`;
+}
+
+async function recoveryCodeMatches(stored: string, code: string): Promise<boolean> {
+  const want = stored.startsWith('v2:') ? await recoveryCodeHash(code) : await sha256Hex(code);
+  return stored.toLowerCase() === want.toLowerCase();
+}
+
 /** 滑动窗口限频：命中则记录并返回 true */
 function allow(bucket: Map<string, number[]>, key: string, max: number): boolean {
   const now = Date.now();
@@ -455,7 +470,6 @@ export async function handlePasswordRecovery(
     // 令牌由本函数自行签发（见通道 A），哈希存在 public.profiles.recovery_token_hash。
     // ⚠️ 不能读 GoTrue 的 auth.one_time_tokens / auth.users.recovery_token：
     // 本实例 PostgREST 网关只放行 public/storage/graphql_public，auth schema 一律 406。
-    const wantHash = await sha256Hex(inputToken);
     const { data: tokenRow, error: tokenErr } = await supabaseAdmin
       .from('profiles')
       .select('recovery_token_hash, recovery_sent_at')
@@ -470,7 +484,7 @@ export async function handlePasswordRecovery(
     let expired = false;
     const stored = String(tokenRow?.recovery_token_hash ?? '');
     if (stored) {
-      hit = stored.toLowerCase() === wantHash;
+      hit = await recoveryCodeMatches(stored, inputToken);
       const sentAt = tokenRow?.recovery_sent_at ? new Date(String(tokenRow.recovery_sent_at)).getTime() : 0;
       if (hit && (!sentAt || Date.now() - sentAt > TOKEN_TTL_MS)) {
         hit = false;
@@ -545,7 +559,7 @@ export async function handlePasswordRecovery(
   // 也就无法在 verify 通道复核它。改为自己签发 + 把 sha256 哈希存进 public.profiles，
   // 整条链路全部走 public schema。
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
-  const tokenHash = await sha256Hex(code);
+  const tokenHash = await recoveryCodeHash(code);
   const { error: saveErr } = await supabaseAdmin
     .from('profiles')
     .update({ recovery_token_hash: tokenHash, recovery_sent_at: new Date().toISOString() })
