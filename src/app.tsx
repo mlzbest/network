@@ -1,6 +1,6 @@
 import Taro, { useLaunch } from '@tarojs/taro';
 import { PropsWithChildren } from 'react';
-import { supabase } from '@/supabase/client';
+import { supabase, isSelfhost } from '@/supabase/client';
 import { useAuthStore, warmupAuthStore } from '@/store/auth-store';
 import { warmupProfilesStore } from '@/store/profiles-store';
 import { useChatsStore } from '@/store/chats-store';
@@ -199,6 +199,58 @@ const App = ({ children }: PropsWithChildren) => {
         });
     };
 
+    // ===== 全局角标轻量轮询（仅 selfhost）=====
+    // selfhost 的 .channel() 是占位实现（恒 TIMED_OUT），全局 Realtime
+    // 订阅收不到事件：用户停在 profile 等非列表页时，未读角标/会话摘要
+    // 不会自己更新，要等进 chats 页 didShow 才刷新。低成本补齐：每 15s
+    // 只查本人会话的 (id, last_message_at) 签名（一次轻量 /api/db），
+    // 签名变化才 force 刷新会话列表。chats/chat 页有自己的轮询，跳过；
+    // 已读数在别设备变化、对方撤回不推进 last_message_at，不在本轮询
+    // 覆盖内（进列表页即校正），属已知降级。
+    let badgePollTimer: any = null;
+    let badgeSignature: string | null = null;
+    const pollBadgeSignature = async () => {
+      const st = useAuthStore.getState();
+      if (!st.user?.id || st.bootstrapped) return;
+      try {
+        const routeNow = (() => {
+          try {
+            const ps = Taro.getCurrentPages();
+            return ps[ps.length - 1]?.route || '';
+          } catch { return ''; }
+        })();
+        if (routeNow === 'pages/chats/index' || routeNow === 'pages/chat/index') return;
+        const { data, error } = await supabase
+          .from('conversations')
+          .select('id, last_message_at')
+          .or(`user1_id.eq.${st.user.id},user2_id.eq.${st.user.id}`);
+        if (error || !data) return;
+        const signature = (data as any[])
+          .map((c) => `${c.id}:${c.last_message_at ?? ''}`)
+          .sort()
+          .join('|');
+        if (badgeSignature !== null && signature !== badgeSignature) {
+          logDbg('[app] 🔴 全局角标轮询发现会话变化，刷新会话列表');
+          void useChatsStore.getState().fetchConversations(true);
+        }
+        badgeSignature = signature;
+      } catch (e) {
+        logDbg('[app] 全局角标轮询失败（忽略，下轮重试）:', e);
+      }
+    };
+    const startBadgePolling = () => {
+      if (!isSelfhost || badgePollTimer) return;
+      badgeSignature = null;
+      badgePollTimer = setInterval(() => { void pollBadgeSignature(); }, 15_000);
+      logDbg('[app] 🔴 全局角标轻量轮询已启动(15s, selfhost)');
+    };
+    const stopBadgePolling = () => {
+      if (badgePollTimer) {
+        clearInterval(badgePollTimer);
+        badgePollTimer = null;
+      }
+    };
+
     const stopGlobalMessagesRealtime = () => {
       if (globalMessagesChannel) {
         try {
@@ -217,15 +269,18 @@ const App = ({ children }: PropsWithChildren) => {
       const realPrev = !!prev.user && !prev.bootstrapped;
       if (realNow && !realPrev) {
         startGlobalMessagesRealtime();
+        startBadgePolling();
       }
       if (!s.user && prev.user) {
         stopGlobalMessagesRealtime();
+        stopBadgePolling();
       }
     });
 
     // 冷启动时如果已有登录态，立即启动
     if (useAuthStore.getState().user && !useAuthStore.getState().bootstrapped) {
       startGlobalMessagesRealtime();
+      startBadgePolling();
     }
 
     // App 级注册切后台事件：page-guard 用它与各页 didHide 配对，

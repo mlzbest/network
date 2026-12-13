@@ -246,8 +246,8 @@ export async function listPeerMessagesSince(
 }
 
 /**
- * 查询本人在某会话中状态已推进的消息（轮询降级方案专用），
- * 用于同步自己发出消息的「已送达 / 已读 / 撤回」三态回执。
+ * 查询某会话中状态已推进的消息（轮询降级方案专用）：自己发出消息的
+ * 「已送达 / 已读 / 撤回」三态回执 + 对方消息的撤回。
  *
  * 结果集只含 delivered_at / read_at / revoked_at 至少一项非空的行——
  * 注意：所有成功落库的消息 delivered_at 都会被服务端自动填上，
@@ -278,9 +278,25 @@ export async function listMyChangedMessages(
         `delivered_at.gt.${statusSinceIso},read_at.gt.${statusSinceIso},revoked_at.gt.${statusSinceIso}`,
       )
     : q.or('delivered_at.not.is.null,read_at.not.is.null,revoked_at.not.is.null');
-  const { data, error } = await q.order('created_at', { ascending: false }).limit(statusSinceIso ? 500 : 200);
+  // 对方撤回的是旧消息（created_at 不推进），新消息增量查询捞不到，
+  // 与 selfhost /api/poll 同口径：状态变更里一并带对方 revoked。
+  let peerQ = supabase
+    .from('messages')
+    .select('id, delivered_at, read_at, revoked_at')
+    .eq('conversation_id', conversationId)
+    .neq('sender_id', currentUserId)
+    .not('revoked_at', 'is', null);
+  if (statusSinceIso) peerQ = peerQ.gt('revoked_at', statusSinceIso);
+  const limit = statusSinceIso ? 500 : 200;
+  const [{ data, error }, peerRes] = await Promise.all([
+    q.order('created_at', { ascending: false }).limit(limit),
+    peerQ.order('created_at', { ascending: false }).limit(limit),
+  ]);
   if (error) throw new Error(`查询送达/已读/撤回回执失败: ${error.message}`);
-  return data ?? [];
+  if (peerRes.error) throw new Error(`查询对方撤回失败: ${peerRes.error.message}`);
+  const byId = new Map<string, (typeof data)[number]>();
+  for (const row of [...(data ?? []), ...(peerRes.data ?? [])]) byId.set(row.id, row);
+  return [...byId.values()];
 }
 
 /**

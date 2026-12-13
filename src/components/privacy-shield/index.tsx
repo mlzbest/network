@@ -1,11 +1,12 @@
-import { View, Image } from '@tarojs/components';
+import { View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { armShield, disarmShield, isShieldArmed, getArmedRoute, setLastVisibleRoute, getLastVisibleRoute, isInMediaPickerGrace, isInNativePreviewGrace, consumeNativePreviewGrace } from '@/lib/shield-state';
 import { logDbg } from '@/lib/logger';
-
-  // 遮挡背景图（静心禅意主题）
-const SHIELD_BG = 'https://conversation.cdn.meoo.host/conversations/350520193228980224/image/2026-09-24/1790220686099-22e9cc52e0546f2f7ebc63a2c7cfd679.jpg?auth_key=5e5bba0ddd58827b4e66049cbe07b59d3fdfe50b6833b52e2da9d149e5e36c43';
+// 遮罩背景：本地 CSS 渐变（原硬编码 Meoo CDN 图已本地化，
+// 迁移到 Cloudflare 后不再依赖 legacy 域名，离线/断网也必然渲染）。
+const SHIELD_BG_GRADIENT =
+  'linear-gradient(160deg, #0b1f1a 0%, #12332a 45%, #1d4a3a 75%, #0a1712 100%)';
 
 // 原生 TabBar 仅在 tabBar 页面上有效；hideTabBar/showTabBar 在非 tabBar 页
 // （chat/ai-chat/ping 等）调用会以 Promise reject 报 "hideTabBar:fail fail not
@@ -272,7 +273,7 @@ export default function PrivacyShield({ children }: { children: ReactNode }) {
     <View className="relative">
       {children}
 
-      {/* 不透明遮罩壳：覆盖整个视口，以静荷图为背景，隐藏真实内容。
+      {/* 不透明遮罩壳：覆盖整个视口，以本地渐变背景，隐藏真实内容。
           全屏层只负责拦截点击(防止点穿到下层页面)，解除只能点中间的锁图标 */}
       {shielded && (
         <View
@@ -288,16 +289,15 @@ export default function PrivacyShield({ children }: { children: ReactNode }) {
           }}
           className="flex flex-col items-center justify-end pb-24"
         >
-          {/* 背景图铺满全屏 */}
-          <Image
-            src={SHIELD_BG}
-            mode="aspectFill"
+          {/* 本地渐变背景铺满全屏（无网络依赖，遮罩语义不依赖图片加载） */}
+          <View
             style={{
               position: 'absolute',
               top: 0,
               left: 0,
               width: '100%',
               height: '100%',
+              background: SHIELD_BG_GRADIENT,
             }}
           />
           {/* 解锁热区：连续点击3次锁才解除；点其他位置无反应 */}

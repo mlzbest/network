@@ -966,21 +966,22 @@ export default function ChatPage() {
         // 状态变更：送达/已读/撤回
         if (statusChanges.length > 0) {
           const changeMap = new Map(statusChanges.map((m) => [m.id, m]));
+          // statusChanges 含自己回执 + 对方撤回（见 backend /api/poll 与
+          // listMyChangedMessages），合并时双方消息都认——只认自己会让
+          // 对方撤回在 selfhost 轮询下永远不同步（旧缺陷）。
           let hasStatusChange = false;
           latestLoop: for (const cm of useMessagesStore.getState().messages) {
-            if (cm.sender_id === user_id) {
-              const remote = changeMap.get(cm.id);
-              if (remote && (remote.delivered_at !== cm.delivered_at || remote.read_at !== cm.read_at || remote.revoked_at !== cm.revoked_at)) {
-                hasStatusChange = true;
-                break latestLoop;
-              }
+            const remote = changeMap.get(cm.id);
+            if (remote && (remote.delivered_at !== cm.delivered_at || remote.read_at !== cm.read_at || remote.revoked_at !== cm.revoked_at)) {
+              hasStatusChange = true;
+              break latestLoop;
             }
           }
           if (hasStatusChange) {
             logDbg('[chat] 轮询检测到送达/已读/撤回状态变化');
             useMessagesStore.setState({
               messages: useMessagesStore.getState().messages.map((m) => {
-                const remote = m.sender_id === user_id ? changeMap.get(m.id) : undefined;
+                const remote = changeMap.get(m.id);
                 return remote ? { ...m, delivered_at: remote.delivered_at, read_at: remote.read_at, revoked_at: remote.revoked_at } : m;
               }),
             });

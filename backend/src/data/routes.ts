@@ -164,7 +164,7 @@ export async function dataRouter(app: FastifyInstance) {
     return reply.code(404).send({ error: `未知 RPC: ${name}` });
   });
 
-  // 合并轮询：一次请求同时返回「对方新消息」+「自己消息状态变更」
+  // 合并轮询：一次请求同时返回「对方新消息」+「状态变更（自己回执 + 对方撤回）」
   // 替代前端两次独立 API 调用，省一半 HTTP 往返
   app.post('/api/poll', async (req, reply) => {
     const user = await requireAuth(req, reply);
@@ -193,20 +193,28 @@ export async function dataRouter(app: FastifyInstance) {
     // status 必须限界：此前无 since 无 LIMIT，每轮回传全部历史回执
     // （5 千条 ≈ 700KB/轮 × 40 轮/分钟）。有游标按三变更时刻过滤；
     // 无游标（首轮/旧客户端）只回最近 200 条对齐可见窗口。
+    // statusChanges 含两类：①自己消息的送达/已读/撤回回执；
+    // ②对方消息的撤回（对方撤回的是旧消息，created_at 不推进，
+    // newMessages 的 since 游标永远捞不到——此前 selfhost 无 Realtime
+    // 时对方撤回要等重进会话才同步，现随 poll 即时下发）。
     const statusSql = status_since_iso
       ? `SELECT id, delivered_at, read_at, revoked_at
            FROM messages
-           WHERE conversation_id = ? AND sender_id = ?
-             AND (delivered_at >= ? OR read_at >= ? OR revoked_at >= ?)
+           WHERE conversation_id = ?
+             AND ((sender_id = ?
+                    AND (delivered_at >= ? OR read_at >= ? OR revoked_at >= ?))
+                  OR (sender_id <> ? AND revoked_at >= ?))
            ORDER BY created_at DESC LIMIT 500`
       : `SELECT id, delivered_at, read_at, revoked_at
            FROM messages
-           WHERE conversation_id = ? AND sender_id = ?
-             AND (delivered_at IS NOT NULL OR read_at IS NOT NULL OR revoked_at IS NOT NULL)
+           WHERE conversation_id = ?
+             AND ((sender_id = ?
+                    AND (delivered_at IS NOT NULL OR read_at IS NOT NULL OR revoked_at IS NOT NULL))
+                  OR (sender_id <> ? AND revoked_at IS NOT NULL))
            ORDER BY created_at DESC LIMIT 200`;
     const statusParams = status_since_iso
-      ? [conversation_id, user.uid, status_since_iso, status_since_iso, status_since_iso]
-      : [conversation_id, user.uid];
+      ? [conversation_id, user.uid, status_since_iso, status_since_iso, status_since_iso, user.uid, status_since_iso]
+      : [conversation_id, user.uid, user.uid];
     const [{ rows: newMsgs }, { rows: statusChanges }] = await Promise.all([
       query(
         `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.content_type,

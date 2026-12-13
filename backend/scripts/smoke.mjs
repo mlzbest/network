@@ -451,6 +451,37 @@ section('安全回归（列名注入 / IDOR / 存储归属 / 匿名 socket）');
   check('游标后无变更 → statusChanges 空', (again.body?.data?.statusChanges ?? []).length === 0, again.body);
 }
 {
+  // 对方撤回即时同步：bob 发消息 → alice 取游标 → bob 撤回（未读）→
+  // alice 带游标 poll 的 statusChanges 必须含 bob 消息的 revoked_at
+  // （撤回不推进 created_at，newMessages 捞不到，此前要重进会话才同步）。
+  const ins = await db(users.bob.token, {
+    op: 'insert', table: 'messages',
+    values: { conversation_id: convId, content: `revoke-sync-${RUN}` },
+  });
+  const bobMsg = ins.body?.data?.[0];
+  const before = await api('POST', '/api/poll', {
+    token: users.alice.token,
+    body: { conversation_id: convId, since_iso: new Date().toISOString() },
+  });
+  const cursor2 = before.body?.data?.serverTime;
+  const revoke = await db(users.bob.token, {
+    op: 'update', table: 'messages',
+    values: { revoked_at: new Date().toISOString() },
+    filters: [{ t: 'eq', c: 'id', v: bobMsg.id }],
+  });
+  check('发送者撤回未读消息 → 1 行', (revoke.body?.data ?? []).length === 1, revoke.body);
+  const after = await api('POST', '/api/poll', {
+    token: users.alice.token,
+    body: {
+      conversation_id: convId,
+      since_iso: new Date().toISOString(),
+      status_since_iso: cursor2,
+    },
+  });
+  const change = (after.body?.data?.statusChanges ?? []).find((m) => m.id === bobMsg.id);
+  check('对方撤回经 poll statusChanges 即时同步', !!change?.revoked_at, after.body);
+}
+{
   // purge 非参与者 → false 且不写标记（随后双向删除仍应正常工作）
   const r = await rpc(users.carol.token, 'purge_conversation_if_both_deleted', {
     _conversation_id: convId,
