@@ -26,6 +26,8 @@ const { signMedia, verifyMediaSignature, isKnownMediaBucket } = await import('..
 const { signToken, verifyToken } = await import('../src/auth/jwt.js');
 const { buildMailContent } = await import('../src/edge/mail-content.js');
 const { parseRangeHeader, resolveRange } = await import('../src/storage/range.js');
+const { hashPassword, verifyPassword, verifyPasswordDetailed, isBcryptHash, isScryptHash } =
+  await import('../src/auth/password.js');
 
 let passed = 0;
 let failed = 0;
@@ -650,6 +652,82 @@ await check('历史 Supabase URL 下载识别（白名单+SSRF 路径）', async
   assert.equal(r.status, 200);
   assert.equal(r.body.text, '存量语音');
 });
+
+console.log('口令校验：scrypt 现行 + GoTrue bcrypt 迁移兼容');
+// 公开测试向量（crypt_blowfish / jBCrypt 回归向量，非真实账号口令）
+const BCRYPT_VECTORS: Array<[string, string]> = [
+  ['U*U', '$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW'],
+  ['', '$2a$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s.'],
+  // GoTrue 默认 cost=10 形状（固定盐确定性向量，口令为测试专用假值）
+  ['migrated-pass-123', '$2a$10$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqkyC'],
+  ['migrated-pass-123', '$2b$10$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqkyC'],
+];
+await check('bcrypt 已知向量：正确口令通过且标记 needsUpgrade', async () => {
+  for (const [pw, hash] of BCRYPT_VECTORS) {
+    assert.equal(isBcryptHash(hash), true, hash);
+    const r = await verifyPasswordDetailed(pw, hash);
+    assert.deepEqual(r, { ok: true, needsUpgrade: true });
+  }
+});
+await check('bcrypt 错误口令 → ok=false 且不升级', async () => {
+  for (const [, hash] of BCRYPT_VECTORS) {
+    const r = await verifyPasswordDetailed('definitely-wrong', hash);
+    assert.deepEqual(r, { ok: false, needsUpgrade: false });
+  }
+});
+await check('bcrypt 格式异常 / cost 过高 / 未知 scheme → 一律 false 不抛错', async () => {
+  const bad = [
+    '$2a$10$tooshort',
+    '$2a$99$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqkyC',
+    '$2a$31$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqkyC',
+    '$2z$10$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqkyC',
+    '$2a$10$N9qo8uLOickgx2ZMRZoMyeQPNgeC8hfLRH3jkGqW4lSm6zFshqk!',
+    'plaintext-password',
+    'md5$abcdef',
+    '',
+  ];
+  for (const stored of bad) {
+    assert.equal(isBcryptHash(stored), false, stored);
+    assert.deepEqual(await verifyPasswordDetailed('whatever', stored), {
+      ok: false,
+      needsUpgrade: false,
+    });
+  }
+  assert.equal(await verifyPassword('whatever', null), false);
+  assert.equal(await verifyPassword('whatever', undefined), false);
+});
+await check('scrypt 原路径不回退：hash→verify 通过、错口令拒绝、无升级标记', async () => {
+  const stored = await hashPassword('scrypt-pass-456');
+  assert.equal(isScryptHash(stored), true);
+  assert.equal(isBcryptHash(stored), false);
+  assert.deepEqual(await verifyPasswordDetailed('scrypt-pass-456', stored), {
+    ok: true,
+    needsUpgrade: false,
+  });
+  assert.deepEqual(await verifyPasswordDetailed('wrong', stored), {
+    ok: false,
+    needsUpgrade: false,
+  });
+});
+await check('升级路径：bcrypt 通过后重哈希为 scrypt 且新哈希可校验', async () => {
+  const [pw, legacy] = BCRYPT_VECTORS[2];
+  const first = await verifyPasswordDetailed(pw, legacy);
+  assert.equal(first.needsUpgrade, true);
+  // 模拟 router 的透明升级写回：新值必须是 scrypt 形状且同口令可登
+  const upgraded = await hashPassword(pw);
+  assert.ok(upgraded.startsWith('scrypt$'));
+  assert.deepEqual(await verifyPasswordDetailed(pw, upgraded), {
+    ok: true,
+    needsUpgrade: false,
+  });
+});
+await check('scrypt 截断/脏哈希 → false（不把短摘要当有效）', async () => {
+  const stored = await hashPassword('scrypt-pass-456');
+  const truncated = stored.slice(0, stored.length - 64);
+  assert.equal(await verifyPassword('scrypt-pass-456', truncated), false);
+  assert.equal(await verifyPassword('x', 'scrypt$zz$yy'), false);
+});
+
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

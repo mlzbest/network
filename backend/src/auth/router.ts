@@ -1,7 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { query } from '../db/pool.js';
-import { hashPassword, verifyPassword } from './password.js';
+import {
+  hashPassword,
+  isBcryptHash,
+  isScryptHash,
+  verifyPassword,
+  verifyPasswordDetailed,
+} from './password.js';
 import { signToken } from './jwt.js';
 import { requireAuth, parseAuth } from './guard.js';
 import { clearAttemptsDb, hitRateLimit, isRateLimitedDb, recordAttemptDb } from './rate-limit-db.js';
@@ -55,6 +61,38 @@ async function resolveProfileByIdentifier(identifier: string): Promise<ProfileRo
     return r2.rows[0] ?? null;
   }
   return null;
+}
+
+/**
+ * 登录口令校验（含 GoTrue bcrypt 迁移兼容）：
+ * - 账号不存在 / 无密码 / 存储格式异常 → 对哑 scrypt 哈希做同等校验拉平
+ *   时延，统一返回 false，登录层一律回 401 同一文案，防枚举；
+ * - bcrypt 校验通过 → 透明升级为 scrypt 写回（带旧哈希条件，防并发
+ *   改密被覆盖）；写回失败不阻断登录，下次登录再升级。
+ */
+async function checkLoginPassword(
+  profile: ProfileRow | null,
+  password: string,
+): Promise<boolean> {
+  const stored = profile?.password_hash;
+  if (!profile || !stored || (!isBcryptHash(stored) && !isScryptHash(stored))) {
+    await verifyPassword(password, DUMMY_PASSWORD_HASH).catch(() => false);
+    return false;
+  }
+  const result = await verifyPasswordDetailed(password, stored);
+  if (result.ok && result.needsUpgrade) {
+    try {
+      const upgraded = await hashPassword(password);
+      await query('UPDATE profiles SET password_hash = ? WHERE id = ? AND password_hash = ?', [
+        upgraded,
+        profile.id,
+        stored,
+      ]);
+    } catch (e: any) {
+      console.warn('[auth] bcrypt→scrypt 升级写回失败（不影响本次登录）:', e?.message ?? String(e));
+    }
+  }
+  return result.ok;
 }
 
 export async function authRouter(app: FastifyInstance) {
@@ -128,10 +166,7 @@ export async function authRouter(app: FastifyInstance) {
       return reply.code(429).send({ error: '登录失败次数过多，请 15 分钟后再试' });
     }
     const profile = await resolveProfileByIdentifier(email.trim());
-    // 不存在/无密码也做哑 scrypt 校验，拉平时延防枚举（与 username-login 同口径）
-    const ok = profile?.password_hash
-      ? await verifyPassword(password, profile.password_hash)
-      : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => false);
+    const ok = await checkLoginPassword(profile, password);
     if (!profile || !ok) {
       await recordAttemptDb(loginKey, 15 * 60 * 1000);
       await recordAttemptDb(loginIpKey, 15 * 60 * 1000);
@@ -164,10 +199,7 @@ export async function authRouter(app: FastifyInstance) {
       [name],
     );
     const profile = rows[0] ?? null;
-    // 不存在/无密码时对哑哈希做同等 scrypt 校验，避免时延枚举
-    const ok = profile?.password_hash
-      ? await verifyPassword(password, profile.password_hash)
-      : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => false);
+    const ok = await checkLoginPassword(profile, password);
     if (!profile || !ok) {
       await recordAttemptDb(ipKey, 15 * 60 * 1000);
       await recordAttemptDb(userKey, 15 * 60 * 1000);
