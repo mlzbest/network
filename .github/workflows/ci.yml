@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Enable pnpm (corepack)
+        run: |
+          corepack enable
+          corepack prepare pnpm@9.0.0 --activate
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+      - name: Frontend validate (eslint + tsc)
+        run: pnpm validate
+      - name: Deploy script mock test
+        run: node deploy/wechat-domain.test.mjs
+      - name: Install backend deps
+        working-directory: backend
+        run: pnpm install --frozen-lockfile
+      - name: Backend typecheck
+        working-directory: backend
+        run: pnpm typecheck
+      # 纯逻辑单元测试：无需数据库/PGlite（smoke/e2e 需起服务，不进 CI）
+      - name: Backend unit tests
+        working-directory: backend
+        run: pnpm test:unit
+      # Edge Functions / 承载层函数类型检查（独立部署包，跨目录引用会在此暴露）
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Deno check functions
+        run: |
+          for f in functions/*/index.ts functions-cloud/providers/*/index.ts; do
+            echo "== $f"
+            deno check "$f"
+          done
