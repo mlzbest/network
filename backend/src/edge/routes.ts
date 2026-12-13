@@ -9,6 +9,9 @@ import { hitRateLimit } from '../auth/rate-limit-db.js';
 import { bumpTokenVersion, currentTokenVersion } from '../auth/token-version.js';
 import { getMailConfig, sendRecoveryCode } from './mail.js';
 import { recoveryCodeHash, recoveryCodeMatches } from './recovery-code.js';
+import { isBlockedHostname, normalizeHostname, resolvesToBlocked } from './ssrf.js';
+import { isDiagnoseItem, runDiagnoseItem } from './diagnose.js';
+import { reverseGeocode } from './geocode.js';
 
 /**
  * 原 Meoo Edge Functions 的自建后端等价实现。
@@ -17,9 +20,15 @@ import { recoveryCodeHash, recoveryCodeMatches } from './recovery-code.js';
  * `supabaseUrl = VITE_SELFHOST_API_BASE`，原有 `${supabaseUrl}/functions/v1/set-account-email`
  * 等调用 URL 一字不改即可命中本路由（net-diagnose / ai-chat 仍走承载层或 Edge 回落）。
  *
- * 迁移的两个函数：
+ * 迁移的函数：
  * - set-account-email：改登录邮箱 + 找回密码（发验证码 / 校验改密）双通道
  * - wx-mp-login：微信小程序 code → openid → 自建账号 + JWT 会话
+ * - net-diagnose：分层网络诊断九项 + 逆地理（action=geocode-reverse）
+ *   + 微信运动步数（action=steps-sync/steps-query，见 steps.ts）
+ * - ai-chat：语音转文字 ASR（{ asr: true, audioUrl | audioBase64 }，见 asr.ts）
+ *
+ * selfhost 前端在 resolveCloudFnUrl 里恒打本后端这些兼容路径，
+ * 不再依赖 VITE_CLOUD_FN_BASE_URL 承载层（legacy 行为不变）。
  */
 
 const TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -453,6 +462,62 @@ export async function edgeRouter(app: FastifyInstance) {
       });
     } catch (error: any) {
       console.error(`[wx-mp-login] failed ${requestId}:`, error?.message ?? String(error));
+      return reply.code(500).send({ error: error?.message || 'Unknown error' });
+    }
+  });
+
+  // 等价原 net-diagnose Edge Function：诊断九项 + action 分发（逆地理/步数）。
+  // ping 页未登录入口保留可用：诊断/逆地理只按 IP 做 DB 限流、不要求登录；
+  // 步数通道在 steps.ts 内做 JWT 身份闸门。
+  app.post('/functions/v1/net-diagnose', async (req, reply) => {
+    const requestId = randomUUID().slice(0, 8);
+    try {
+      const body = (req.body ?? {}) as {
+        host?: unknown;
+        item?: unknown;
+        action?: unknown;
+        lat?: unknown;
+        lng?: unknown;
+      };
+      const action = typeof body.action === 'string' ? body.action : '';
+      const ip = req.ip || 'unknown';
+
+      if (action === 'geocode-reverse') {
+        if (!(await hitRateLimit(`geocode:ip:${ip}`, 60, RATE_WINDOW_MS))) {
+          return reply.code(429).send({ ok: false, error: '地图服务请求过于频繁，请稍后再试' });
+        }
+        const result = await reverseGeocode(body.lat, body.lng, { apiKey: env.AMAP_WEB_KEY });
+        return reply.code(result.status).send(result.body);
+      }
+
+      const host = typeof body.host === 'string' ? body.host : '';
+      const item = typeof body.item === 'string' ? body.item : '';
+      if (!host) {
+        return reply.code(400).send({ error: '缺少 host 参数' });
+      }
+      if (!/^[a-zA-Z0-9.\-:/[\]]+$/.test(host)) {
+        return reply.code(400).send({ error: '无效的域名或IP格式' });
+      }
+      if (!isDiagnoseItem(item)) {
+        return reply.code(400).send({ error: `不支持的检测项: ${item}` });
+      }
+      // SSRF：字面量/主机名 + DoH 解析后校验（防 rebinding），见 ssrf.ts
+      if (isBlockedHostname(host) || (await resolvesToBlocked(host))) {
+        return reply.code(400).send({ error: '不允许探测内网/保留地址' });
+      }
+      // DB 限流：全量诊断一轮 9 项并行、批量多目标可达数十次，IP 上限 180/分钟；
+      // 同一 IP+目标 90/分钟防单目标锤打（与原进程内限流同口径，改 DB 跨 isolate）。
+      if (!(await hitRateLimit(`diag:ip:${ip}`, 180, RATE_WINDOW_MS))
+        || !(await hitRateLimit(`diag:target:${ip}:${normalizeHostname(host)}`, 90, RATE_WINDOW_MS))) {
+        return reply.code(429).send({ error: '诊断请求过于频繁，请稍后再试' });
+      }
+      const result = await runDiagnoseItem(host, item, { probe17ceToken: env.PROBE_17CE_TOKEN });
+      console.info(
+        `[net-diagnose] ${requestId} item=${item} host=${host} status=${result.status} ${result.durationMs}ms`,
+      );
+      return reply.send(result);
+    } catch (error: any) {
+      console.error(`[net-diagnose] failed ${requestId}:`, error?.message ?? String(error));
       return reply.code(500).send({ error: error?.message || 'Unknown error' });
     }
   });
