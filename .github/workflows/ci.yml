@@ -39,7 +39,9 @@ jobs:
           deno-version: v2.x
       - name: Deno check functions
         run: |
+          # smtp-recovery 是 TCB Node 函数，WorkBuddy SDK 由平台注入、不在依赖里，deno check 无法解析，跳过
           for f in functions/*/index.ts functions-cloud/providers/*/index.ts; do
+            case "$f" in *smtp-recovery*) echo "skip $f (TCB platform SDK)"; continue;; esac
             echo "== $f"
             deno check "$f"
           done
