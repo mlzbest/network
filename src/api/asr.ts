@@ -5,18 +5,20 @@ import { logDbg } from '../lib/logger';
 /**
  * 语音转文字前端封装。
  *
- * 调用承载层 `asr` 函数（百度 / OpenAI 兼容 ASR 的 Key 全在服务端环境变量里，
+ * 调用服务端 ASR（百度 / OpenAI 兼容 ASR 的 Key 全在服务端环境变量里，
  * 前端永不接触）。
  *
- * ⚠️ Task #8/#9 切换：优先走 `VITE_CLOUD_FN_BASE_URL + /asr`（TCB 承载层）；
- *    未配置承载层 URL 时回落旧的 `supabaseUrl + /functions/v1/ai-chat`（asr 分支）。
+ * 路由（resolveCloudFnUrl）：selfhost 恒打自建 backend 的
+ * `/functions/v1/ai-chat`（asr 分支，认 selfhost media_url 直读）；
+ * legacy 配了 `VITE_CLOUD_FN_BASE_URL` 走 TCB 承载层 `/asr`，
+ * 未配置回落 Edge `ai-chat`。
  *
  * 与 ai-chat 文本通道的区别：识别是一次性 JSON 请求（不是 SSE 流），所以走普通 Taro.request；
  * 也**不能**复用 sseRequest —— 那条链路为流式解码设计，对单包 JSON 反而更容易出问题。
  */
 
-// 承载层函数名 = asr；旧入口复用 ai-chat（asr 分支曾合并其中）。resolveCloudFnUrl
-// 会自动判定「已配置承载层 → 承载层 URL；未配置 → 回落旧 ai-chat」。
+// 承载层函数名 = asr；backend/Edge 入口复用 ai-chat（asr 分支合并其中）。
+// resolveCloudFnUrl 按 selfhost/legacy 自动判定，见 supabase/client.ts。
 const FUNCTION_URL = resolveCloudFnUrl('asr', 'ai-chat');
 
 /** 识别超时：函数侧下载音频 20s + 上游识别，前端整体留到 45s */
@@ -46,8 +48,8 @@ function toFriendlyMessage(statusCode: number, rawError?: string): string {
 export async function transcribeVoice(mediaUrl: string): Promise<string> {
   if (!mediaUrl) throw new Error('这条语音还没有上传完成，稍后再试');
 
-  // ai-chat 是 verify_jwt=false，函数内部不校验 token；这里仍带 session token（有则带）
-  // 与 apikey，保持与其他调用点一致的鉴权头形态。
+  // legacy ai-chat 是 verify_jwt=false 不校验 token；selfhost backend 要求
+  // JWT 闸门。这里带 session token（有则带）与 apikey，两侧都满足。
   const session = (await supabase.auth.getSession()).data.session;
   const token = session?.access_token || supabaseAnonKey;
 

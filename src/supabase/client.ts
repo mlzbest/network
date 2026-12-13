@@ -9,9 +9,10 @@
  *
  * 历史上的 WorkBuddy Cloud（`VITE_AUTH_BACKEND=cloud`）分支已删除：其 signUp
  * 强制 OTP、无法承载纯账密注册，从未真正启用。旧 env 若仍写 `cloud`，这里
- * 回落 legacy 并 warn，避免误切后整站不可用。承载层（functions-cloud/）是
- * 独立的外部能力网关（ASR / SMTP / 诊断 / 逆地理），不受影响：仍通过
- * `VITE_CLOUD_FN_BASE_URL` 调用，未配置时回落 `${supabaseUrl}/functions/v1/*`。
+ * 回落 legacy 并 warn，避免误切后整站不可用。外部能力（ASR / 找回发信 /
+ * 诊断 / 逆地理 / 步数）已迁入 backend 的 `/functions/v1/*` 兼容路径：
+ * selfhost 恒打自建后端、不再看 `VITE_CLOUD_FN_BASE_URL`；legacy 仍按旧
+ * 规则走承载层或 Edge 回落（见 resolveCloudFnUrl）。
  *
  * 平台差异：weapp 构建里 `@supabase/supabase-js` 被 alias 成 `supabase-wechat-js`
  * （见 config/index.ts），会自动使用 wx.request / wx storage / wx.connectSocket，
@@ -38,9 +39,11 @@ declare global {
     /** selfhost 模式下后端 API 根地址（如 http://localhost:4000 或生产域名） */
     readonly VITE_SELFHOST_API_BASE?: string;
     /**
-     * Task #8/#9：承载层网关 URL（TCB / Cloudflare Workers 部署后填入）。
-     * 配置后 4 类外部依赖能力（ASR / SMTP 找回密码 / 网络诊断 / 逆地理）
-     * 走承载层，未配置时各调用点自动回落到 `${supabaseUrl}/functions/v1/*`。
+     * 承载层网关 URL（TCB）。**仅 legacy 模式生效**：配置后 4 类外部能力
+     * （ASR / SMTP 找回发信 / 网络诊断 / 逆地理）走承载层，未配置回落
+     * `${supabaseUrl}/functions/v1/*`。selfhost 模式恒打自建 backend 的
+     * 同名兼容路径，忽略本变量——否则找回发信会被劫到 TCB、与 backend
+     * 校验侧的 pepper/落库不一致（Cloudflare 迁移第一步修复）。
      */
     readonly VITE_CLOUD_FN_BASE_URL?: string;
     /** selfhost 媒体签名 URL 前端开关：'1'/'true' 启用，默认关（见 lib/signed-media.ts） */
@@ -96,20 +99,26 @@ export function getSupabaseUrl(): string {
   return supabaseUrl;
 }
 
-// ─── Task #8/#9：承载层 URL 解析（优先 VITE_CLOUD_FN_BASE_URL，回落旧网关）──────
+// ─── 外部能力 URL 解析 ────────────────────────────────────────────────────────
 
-/** TCB 承载层网关根（尾部无斜杠），未配置时返回 null */
+/** TCB 承载层网关根（尾部无斜杠），未配置时返回 null（仅 legacy 使用） */
 export function getCloudFnBaseUrl(): string | null {
   const raw = import.meta.env.VITE_CLOUD_FN_BASE_URL;
   return raw ? raw.replace(/\/+$/, '') : null;
 }
 
 /**
- * 解析某类承载层能力的调用 URL：
- *  - 已配置 VITE_CLOUD_FN_BASE_URL → `${base}/${fnName}`
- *  - 未配置 → 回落到旧的 `${supabaseUrl}/functions/v1/${legacyFnName}`
+ * 解析某类外部能力的调用 URL：
+ *  - selfhost → 恒为 `${supabaseUrl}/functions/v1/${legacyFnName}`（自建 backend
+ *    已实现 ai-chat/net-diagnose/set-account-email 兼容路径），**忽略**
+ *    VITE_CLOUD_FN_BASE_URL：配了它会把 ASR/诊断/逆地理/找回发信劫到 TCB，
+ *    找回验证码的 pepper 与落库随之与 backend 校验侧不一致，且 selfhost
+ *    media_url 在承载层白名单里不认。selfhost 不回退 legacy/承载层。
+ *  - legacy → 已配置 VITE_CLOUD_FN_BASE_URL 走承载层 `${base}/${fnName}`，
+ *    未配置回落 Edge `${supabaseUrl}/functions/v1/${legacyFnName}`（行为不变）。
  */
 export function resolveCloudFnUrl(fnName: string, legacyFnName: string): string {
+  if (isSelfhost) return `${supabaseUrl}/functions/v1/${legacyFnName}`;
   const base = getCloudFnBaseUrl();
   if (base) return `${base}/${fnName}`;
   return `${supabaseUrl}/functions/v1/${legacyFnName}`;

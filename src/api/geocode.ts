@@ -9,9 +9,10 @@ import { logDbg, logWarn } from '@/lib/logger';
  * 高德 Web 服务 Key 一旦打进小程序包，任何人反编译都能拿到并盗刷配额。
  * Key 只存在云函数 Secret（`AMAP_WEB_KEY`）里，前端只发坐标。
  *
- * ⚠️ Task #8/#9 切换：优先走 `VITE_CLOUD_FN_BASE_URL + /reverse-geocode`（TCB 承载层独立函数）；
- *    未配置承载层 URL 时回落旧的 `supabaseUrl + /functions/v1/net-diagnose`（geocode-reverse 分支）。
- *    承载层里这是独立函数（不再靠 action 路由），请求体仍带 action 字段以便回落时旧函数识别。
+ * 路由（resolveCloudFnUrl）：selfhost 恒打自建 backend 的
+ *    `/functions/v1/net-diagnose`（geocode-reverse 分支，Key 在 backend env）；
+ *    legacy 配了 `VITE_CLOUD_FN_BASE_URL` 走 TCB 独立函数 `/reverse-geocode`，
+ *    未配置回落 Edge net-diagnose。请求体恒带 action 字段供 action 路由侧识别。
  *
  * ⚠️ 本模块**只负责解析**，不负责落库。落库由 `api/profiles.ts` 的
  *    `appendLocationHistory` / `backfillLocationHistory` 在写入时顺带完成——
@@ -63,7 +64,7 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
         apikey: supabaseAnonKey,
         'OneDay-App-Id': projectUrlId,
       },
-      // 承载层 reverse-geocode 独立函数不读 action，但保留该字段让回落的旧 net-diagnose 仍能识别
+      // 承载层独立函数不读 action；backend/Edge 靠 action 路由，恒带该字段
       data: { action: 'geocode-reverse', lat, lng },
       timeout: 15000,
     });

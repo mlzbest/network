@@ -10,9 +10,12 @@ import { logDbg } from '../lib/logger';
  * 落库与「对方数据」的越权校验也必须在服务端做。Database 侧仍由 RLS 兜底，
  * 但业务读写统一收敛到云函数。
  *
- * ⚠️ 云函数额度只有 2 个名额，步数通道不单独建函数，而是挂在 `net-diagnose`
- *    函数内、按请求体 `action` 路由（实现见 `functions/net-diagnose/shared/we-run-steps.ts`）。
- *    因此这里的 action 必须用 `steps-query` / `steps-sync` 前缀，避免与诊断项字段混淆。
+ * ⚠️ 步数通道不单独建函数，而是挂在 `net-diagnose` 内、按请求体 `action` 路由：
+ *    legacy 实现见 `functions/net-diagnose/shared/we-run-steps.ts`，
+ *    selfhost 实现见 backend `src/edge/steps.ts`（JWT 身份闸门）。
+ *    这里恒打 `${supabaseUrl}/functions/v1/net-diagnose`：selfhost 下 supabaseUrl
+ *    即 backend 基址，不经 VITE_CLOUD_FN_BASE_URL 承载层。
+ *    action 必须用 `steps-query` / `steps-sync` 前缀，避免与诊断项字段混淆。
  */
 
 export interface StepPoint {
@@ -58,7 +61,7 @@ async function callStepsFunction(data: Record<string, unknown>): Promise<StepsCo
     // 不翻译成中文的话，用户只会看到「步数服务异常(404)」这种无法行动的提示。
     if ((res.statusCode === 404 || res.statusCode === 401) && !body.error) {
       console.warn(`[steps] ⛔ net-diagnose 步数通道不可达 status=${res.statusCode}，判定为尚未部署`);
-      throw new Error('步数服务尚未部署生效，请重新部署 net-diagnose 云函数后重试');
+      throw new Error('步数服务尚未部署生效，请确认 net-diagnose 通道已部署后重试');
     }
     throw new Error(String(body.error || `步数服务异常(${res.statusCode})`));
   }

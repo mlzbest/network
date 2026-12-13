@@ -1,7 +1,8 @@
 /**
  * 网络分层诊断 API 封装
  *
- * 对应 Edge Function `net-diagnose`：每次调用只跑一个检测项，前端并行发起、独立返回。
+ * 对应服务端 `net-diagnose`（selfhost=backend 兼容路径，legacy=Edge/承载层）：
+ * 每次调用只跑一个检测项，前端并行发起、独立返回。
  * 另含两个纯客户端本地项（本机信息 / ARP），不经过服务端。
  */
 import Taro from '@tarojs/taro';
