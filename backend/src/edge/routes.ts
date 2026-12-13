@@ -12,6 +12,9 @@ import { recoveryCodeHash, recoveryCodeMatches } from './recovery-code.js';
 import { isBlockedHostname, normalizeHostname, resolvesToBlocked } from './ssrf.js';
 import { isDiagnoseItem, runDiagnoseItem } from './diagnose.js';
 import { reverseGeocode } from './geocode.js';
+import { handleStepsQuery, handleStepsSync } from './steps.js';
+import { handleAsr } from './asr.js';
+import { readObject } from '../storage/index.js';
 
 /**
  * 原 Meoo Edge Functions 的自建后端等价实现。
@@ -490,6 +493,25 @@ export async function edgeRouter(app: FastifyInstance) {
         return reply.code(result.status).send(result.body);
       }
 
+      if (action === 'steps-sync' || action === 'steps-query') {
+        // 步数是个人健康数据：JWT 身份闸门（body.user_id 不可信，steps.ts 内再核对）
+        const user = await parseAuth(req);
+        if (!user) {
+          return reply.code(401).send({ error: '未登录或身份不匹配' });
+        }
+        if (!(await hitRateLimit(`steps:ip:${ip}`, 60, RATE_WINDOW_MS))
+          || !(await hitRateLimit(`steps:uid:${user.uid}`, 30, RATE_WINDOW_MS))) {
+          return reply.code(429).send({ error: '步数请求过于频繁，请稍后再试' });
+        }
+        const result = action === 'steps-query'
+          ? await handleStepsQuery(body as Record<string, unknown>, user.uid)
+          : await handleStepsSync(body as Record<string, unknown>, user.uid, {
+              wxAppId: env.WX_APP_ID,
+              wxAppSecret: env.WX_APP_SECRET,
+            });
+        return reply.code(result.status).send(result.body);
+      }
+
       const host = typeof body.host === 'string' ? body.host : '';
       const item = typeof body.item === 'string' ? body.item : '';
       if (!host) {
@@ -518,6 +540,47 @@ export async function edgeRouter(app: FastifyInstance) {
       return reply.send(result);
     } catch (error: any) {
       console.error(`[net-diagnose] failed ${requestId}:`, error?.message ?? String(error));
+      return reply.code(500).send({ error: error?.message || 'Unknown error' });
+    }
+  });
+
+  // 等价原 ai-chat Edge Function 的 asr 分支（文本通道已随 AI 功能下线，
+  // 非 asr 请求一律 400）。selfhost 比 legacy 多一道 JWT 闸门：ASR 消耗
+  // 第三方配额且支持 base64 直传，不再做匿名开放代理；前端本就带 session token。
+  app.post('/functions/v1/ai-chat', async (req, reply) => {
+    const requestId = randomUUID().slice(0, 8);
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.asr !== true) {
+        return reply.code(400).send({ error: '仅支持语音识别请求（{ asr: true, audioUrl }）' });
+      }
+      const user = await parseAuth(req);
+      if (!user) {
+        return reply.code(401).send({ error: '未授权或登录已过期' });
+      }
+      const ip = req.ip || 'unknown';
+      if (!(await hitRateLimit(`asr:ip:${ip}`, 60, RATE_WINDOW_MS))
+        || !(await hitRateLimit(`asr:uid:${user.uid}`, 30, RATE_WINDOW_MS))) {
+        return reply.code(429).send({ error: '识别请求太频繁，稍等一会儿再试' });
+      }
+      const result = await handleAsr(body, {
+        config: {
+          baiduApiKey: env.BAIDU_API_KEY,
+          baiduSecretKey: env.BAIDU_SECRET_KEY,
+          asrBaseUrl: env.ASR_BASE_URL,
+          asrApiKey: env.ASR_API_KEY,
+          asrModel: env.ASR_MODEL,
+          r2PublicUrl: env.R2_PUBLIC_URL,
+        },
+        readOwnObject: async (bucket, path) => {
+          const { buffer, error } = await readObject(bucket, path);
+          return { buffer: buffer ? new Uint8Array(buffer) : null, error };
+        },
+      });
+      console.info(`[ai-chat] ${requestId} asr status=${result.status}`);
+      return reply.code(result.status).send(result.body);
+    } catch (error: any) {
+      console.error(`[ai-chat] failed ${requestId}:`, error?.message ?? String(error));
       return reply.code(500).send({ error: error?.message || 'Unknown error' });
     }
   });
