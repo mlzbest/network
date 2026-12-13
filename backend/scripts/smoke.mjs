@@ -787,6 +787,76 @@ section('认证加固（token 吊销 / 防枚举 / 注册混淆 / 改邮箱两�
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+section('外部能力端点（net-diagnose/逆地理/步数/ASR 兼容路径）');
+{
+  // 诊断：参数/SSRF/未知项闸门（不依赖外网）；dns 项只验响应形状（DoH 可达性随环境）
+  const badHost = await api('POST', '/functions/v1/net-diagnose', { body: { host: 'bad host!', item: 'dns' } });
+  check('诊断非法 host → 400', badHost.status === 400, badHost.body);
+  const ssrf = await api('POST', '/functions/v1/net-diagnose', { body: { host: '127.0.0.1', item: 'http' } });
+  check('诊断 SSRF 内网目标 → 400', ssrf.status === 400, ssrf.body);
+  const badItem = await api('POST', '/functions/v1/net-diagnose', { body: { host: 'example.com', item: 'bogus' } });
+  check('诊断未知检测项 → 400', badItem.status === 400, badItem.body);
+  const dns = await api('POST', '/functions/v1/net-diagnose', { body: { host: 'example.com', item: 'dns' } });
+  check('诊断 dns 项 → 200 形状完整', dns.status === 200 && dns.body?.item === 'dns' && typeof dns.body?.summary === 'string', dns.body);
+  const ports = await api('POST', '/functions/v1/net-diagnose', { body: { host: 'example.com:3306', item: 'ports' } });
+  check('诊断 ports 非标准端口 → 200 形状完整', ports.status === 200 && ports.body?.item === 'ports' && Array.isArray(ports.body?.detail?.probes), ports.body);
+
+  // 逆地理：坐标闸门 + 未配 Key 时 501 明示（配了 Key 的环境应 200）
+  const badGeo = await api('POST', '/functions/v1/net-diagnose', { body: { action: 'geocode-reverse', lat: 'x', lng: 116.4 } });
+  check('逆地理坐标非法 → 400', badGeo.status === 400, badGeo.body);
+  const geo = await api('POST', '/functions/v1/net-diagnose', { body: { action: 'geocode-reverse', lat: 39.9, lng: 116.4 } });
+  check('逆地理 → 200 或未配 Key 501', [200, 501].includes(geo.status), geo.body);
+
+  // 步数：JWT 闸门 + 对方会话校验（alice↔bob 有会话，carol 与 bob 无）
+  const stepsNoAuth = await api('POST', '/functions/v1/net-diagnose', {
+    body: { action: 'steps-query', user_id: users.alice.id, peer_id: users.bob.id, days: 7 },
+  });
+  check('步数查询无 token → 401', stepsNoAuth.status === 401, stepsNoAuth.body);
+  const stepsMine = await api('POST', '/functions/v1/net-diagnose', {
+    token: users.alice.token,
+    body: { action: 'steps-query', user_id: users.alice.id, peer_id: users.bob.id, days: 7 },
+  });
+  check('步数查询本人+会话对方 → 200 peerAllowed', stepsMine.status === 200 && stepsMine.body?.peerAllowed === true && Array.isArray(stepsMine.body?.mine), stepsMine.body);
+  // carol 前文已改密（旧 token 失效）且与 alice 建过会话；重登后以无会话的 bob 为对方测越权
+  const carolRelogin = await api('POST', '/api/auth/username-login', {
+    body: { username: users.carol.username, password: 'newpass123' },
+  });
+  const stepsStranger = await api('POST', '/functions/v1/net-diagnose', {
+    token: carolRelogin.body?.data?.session?.access_token,
+    body: { action: 'steps-query', user_id: users.carol.id, peer_id: users.bob.id, days: 7 },
+  });
+  check('步数查询无会话对方 → peerAllowed=false 不泄漏', stepsStranger.status === 200 && stepsStranger.body?.peerAllowed === false && (stepsStranger.body?.peer ?? []).length === 0, stepsStranger.body);
+  const stepsForged = await api('POST', '/functions/v1/net-diagnose', {
+    token: users.alice.token,
+    body: { action: 'steps-query', user_id: users.bob.id, peer_id: '', days: 7 },
+  });
+  check('步数查询伪造 user_id → 401', stepsForged.status === 401, stepsForged.body);
+  const stepsSync = await api('POST', '/functions/v1/net-diagnose', {
+    token: users.alice.token,
+    body: { action: 'steps-sync', user_id: users.alice.id, code: 'fake-code', encryptedData: 'AAAA', iv: 'AAAA', peer_id: users.bob.id, days: 7 },
+  });
+  check('步数同步假 code → 503 未配微信或 400 换取失败', [400, 503].includes(stepsSync.status), stepsSync.body);
+
+  // ASR：非 asr 400、JWT 闸门、自有 storage 不存在 404（未配供应商时 503 先行）
+  const notAsr = await api('POST', '/functions/v1/ai-chat', { token: users.alice.token, body: { messages: [] } });
+  check('ai-chat 非 asr 请求 → 400', notAsr.status === 400, notAsr.body);
+  const asrNoAuth = await api('POST', '/functions/v1/ai-chat', {
+    body: { asr: true, audioUrl: '/api/storage/public/chat-media/x/v.m4a' },
+  });
+  check('ASR 无 token → 401', asrNoAuth.status === 401, asrNoAuth.body);
+  const asrMissing = await api('POST', '/functions/v1/ai-chat', {
+    token: users.alice.token,
+    body: { asr: true, audioUrl: '/api/storage/public/chat-media/x/gone.m4a' },
+  });
+  check('ASR 自有 storage 不存在 → 404（未配供应商 503）', [404, 503].includes(asrMissing.status), asrMissing.body);
+  const asrBadUrl = await api('POST', '/functions/v1/ai-chat', {
+    token: users.alice.token,
+    body: { asr: true, audioUrl: 'https://evil.example.com/steal.m4a' },
+  });
+  check('ASR 非白名单 audioUrl → 400（未配供应商 503）', [400, 503].includes(asrBadUrl.status), asrBadUrl.body);
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 section('双向删除后彻底清理');
 {
   const r1 = await rpc(users.alice.token, 'purge_conversation_if_both_deleted', {

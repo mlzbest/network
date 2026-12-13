@@ -246,5 +246,410 @@ await check('不可满足/非法/多区间忽略', () => {
   assert.equal(parseRangeHeader(undefined), null);
 });
 
+
+// ─── Cloudflare 迁移第一步：外部能力端点（mock 上游，无网络）──────────────────
+
+const { getMailConfig } = await import('../src/edge/mail.js');
+const ssrf = await import('../src/edge/ssrf.js');
+const diag = await import('../src/edge/diagnose.js');
+const geo = await import('../src/edge/geocode.js');
+const stepsMod = await import('../src/edge/steps.js');
+const asr = await import('../src/edge/asr.js');
+
+/** mock fetch 路由器：按 URL 子串匹配，记录调用；未匹配返回 404 */
+function mockFetch(routes: Array<[string, (url: string, init?: any) => Response | Promise<Response>]>) {
+  const calls: string[] = [];
+  const impl = (async (input: any, init?: any) => {
+    const url = String(input);
+    calls.push(url);
+    for (const [needle, handler] of routes) {
+      if (url.includes(needle)) return handler(url, init);
+    }
+    return new Response('not mocked', { status: 404 });
+  }) as typeof fetch;
+  return { impl, calls };
+}
+const jsonRes = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+/** DoH mock：A/AAAA 给公网 IP（SSRF 放行），其余空答案 */
+const dohPublic: [string, (url: string) => Response] = [
+  'dns-query',
+  (url) => {
+    const type = new URL(url).searchParams.get('type');
+    if (type === 'A') return jsonRes({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] });
+    if (type === 'AAAA') return jsonRes({ Status: 0, Answer: [{ type: 28, data: '2606:2800:220:1:248:1893:25c8:1946' }] });
+    return jsonRes({ Status: 0, Answer: [] });
+  },
+];
+const dohResolvePublic: [string, (url: string) => Response] = [
+  'dns.alidns.com/resolve',
+  dohPublic[1],
+];
+
+console.log('mail SMTP 静默失败陷阱（Workers 只配 SMTP）');
+const smtpOnly = {
+  MAIL_DRIVER: 'auto', RECOVERY_SMTP_HOST: 'smtp.example.com', RECOVERY_SMTP_PORT: 587,
+  RECOVERY_SMTP_USER: 'u@example.com', RECOVERY_SMTP_PASS: 'x', RECOVERY_MAIL_FROM: '',
+} as never;
+await check('auto 只配 SMTP 且无注入 → null（发信前 503 明示，不静默假成功）', () => {
+  assert.equal(getMailConfig(smtpOnly, { smtpAvailable: false }), null);
+});
+await check('auto 只配 SMTP 且已注入（Node）→ smtp', () => {
+  assert.equal(getMailConfig(smtpOnly, { smtpAvailable: true })?.driver, 'smtp');
+});
+await check('MAIL_DRIVER=smtp 无注入 → null', () => {
+  assert.equal(
+    getMailConfig({ ...(smtpOnly as object), MAIL_DRIVER: 'smtp' } as never, { smtpAvailable: false }),
+    null,
+  );
+});
+await check('auto 有 Resend + SMTP 无注入 → 优先 Resend', () => {
+  const cfg = getMailConfig(
+    { ...(smtpOnly as object), RESEND_API_KEY: 'k', RECOVERY_MAIL_FROM: 'f@example.com' } as never,
+    { smtpAvailable: false },
+  );
+  assert.equal(cfg?.driver, 'resend');
+});
+await check('auto 有 HTTP 网关 + SMTP 无注入 → http', () => {
+  const cfg = getMailConfig(
+    { ...(smtpOnly as object), RECOVERY_MAIL_API_URL: 'https://mail.example.com/send', RECOVERY_MAIL_FROM: 'f@example.com' } as never,
+    { smtpAvailable: false },
+  );
+  assert.equal(cfg?.driver, 'http');
+});
+
+console.log('SSRF 主机名/字面量拦截');
+await check('内网/保留/异形 IP 全拦，公网放行', () => {
+  for (const h of [
+    'localhost', 'a.localhost', 'x.internal', 'metadata', '127.0.0.1', '10.0.0.5',
+    '192.168.1.1', '172.16.0.1', '169.254.169.254', '100.64.0.1', '0.0.0.0',
+    '2130706433', '[::1]', '[::ffff:127.0.0.1]', '[fe80::1]', '[fd00::1]',
+  ]) {
+    assert.equal(ssrf.isBlockedHostname(h), true, `${h} 应被拦`);
+  }
+  for (const h of ['example.com', '8.8.8.8', 'sub.example.co.uk']) {
+    assert.equal(ssrf.isBlockedHostname(h), false, `${h} 应放行`);
+  }
+});
+await check('DoH 解析到私网 → resolvesToBlocked（rebinding）', async () => {
+  const { impl } = mockFetch([[
+    'dns-query',
+    (url) => new URL(url).searchParams.get('type') === 'A'
+      ? jsonRes({ Status: 0, Answer: [{ type: 1, data: '192.168.0.9' }] })
+      : jsonRes({ Status: 0, Answer: [] }),
+  ]]);
+  assert.equal(await ssrf.resolvesToBlocked('rebind-test.example.com', impl), true);
+});
+await check('DoH 解析到公网 → 放行；guardedFetch 重定向跳内网被拦', async () => {
+  const { impl } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['public.example.com/start', () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/admin' } })],
+    ['public.example.com/ok', () => new Response('hi', { status: 200 })],
+  ]);
+  assert.equal(await ssrf.resolvesToBlocked('public.example.com', impl), false);
+  await assert.rejects(() => ssrf.guardedFetch('https://public.example.com/start', {}, impl));
+  const { response, finalUrl } = await ssrf.guardedFetch('https://public.example.com/ok', {}, impl);
+  assert.equal(response.status, 200);
+  assert.equal(finalUrl, 'https://public.example.com/ok');
+});
+
+console.log('net-diagnose 九项（mock 上游）');
+await check('dns 项走 DoH 返回 A/AAAA/CNAME', async () => {
+  const { impl } = mockFetch([[
+    'dns-query',
+    (url) => {
+      const type = new URL(url).searchParams.get('type');
+      if (type === 'A') return jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }, { type: 1, data: '1.2.3.5' }] });
+      if (type === 'AAAA') return jsonRes({ Status: 0, Answer: [{ type: 28, data: '2606::1' }] });
+      return jsonRes({ Status: 0, Answer: [{ type: 5, data: 'cdn.example.net.' }] });
+    },
+  ]]);
+  const r = await diag.runDiagnoseItem('example.com', 'dns', { fetchImpl: impl });
+  assert.equal(r.status, 'pass');
+  assert.deepEqual(r.detail.a, ['1.2.3.4', '1.2.3.5']);
+  assert.deepEqual(r.detail.cname, ['cdn.example.net']);
+});
+await check('dns NXDOMAIN → fail 明示', async () => {
+  const { impl } = mockFetch([['dns-query', () => jsonRes({ Status: 3 })], ['dns.alidns.com', () => jsonRes({ Status: 3 })]]);
+  const r = await diag.runDiagnoseItem('nope.example.com', 'dns', { fetchImpl: impl });
+  assert.equal(r.status, 'fail');
+  assert.ok(r.summary.includes('NXDOMAIN'));
+});
+await check('dnscompare 两源一致 pass / 不一致 warn', async () => {
+  const same = mockFetch([
+    ['cloudflare-dns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+    ['dns.alidns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+  ]);
+  assert.equal((await diag.runDiagnoseItem('example.com', 'dnscompare', { fetchImpl: same.impl })).status, 'pass');
+  const diff = mockFetch([
+    ['cloudflare-dns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+    ['dns.alidns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '5.6.7.8' }] })],
+  ]);
+  const r = await diag.runDiagnoseItem('example.com', 'dnscompare', { fetchImpl: diff.impl });
+  assert.equal(r.status, 'warn');
+  assert.equal(r.detail.systemDnsSource, 'Cloudflare DoH');
+});
+await check('ports 非标准端口 Workers 降级明示（warn+degraded，不判死）', async () => {
+  const { impl } = mockFetch([]);
+  const r = await diag.runDiagnoseItem('example.com:3306', 'ports', { fetchImpl: impl, workersRuntime: true });
+  assert.equal(r.status, 'warn');
+  assert.deepEqual(r.detail.degradedPorts, [3306]);
+  assert.ok(String(r.detail.limitation).includes('Workers'));
+});
+await check('ports Node 下非标准端口照常探测', async () => {
+  const { impl } = mockFetch([['example.com:3306', () => new Response('', { status: 200 })]]);
+  const r = await diag.runDiagnoseItem('example.com:3306', 'ports', { fetchImpl: impl, workersRuntime: false });
+  assert.equal(r.status, 'pass');
+});
+await check('ping/http/tls/throughput/route mock 全通', async () => {
+  const { impl } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['example.com', (url) => url.includes('favicon')
+      ? new Response(new Uint8Array(2048), { status: 200 })
+      : new Response('ok', { status: 200, headers: { server: 'mock', 'strict-transport-security': 'max-age=1' } })],
+  ]);
+  for (const item of ['ping', 'http', 'tls', 'throughput']) {
+    const r = await diag.runDiagnoseItem('example.com', item, { fetchImpl: impl });
+    assert.equal(r.status, 'pass', `${item}: ${r.summary}`);
+    assert.equal(r.item, item);
+  }
+  const route = await diag.runDiagnoseItem('example.com', 'route', { fetchImpl: impl });
+  assert.equal(route.status, 'warn'); // 近似路径如实 warn
+});
+await check('multiprobe Globalping 失败 → DoH 兜底不伪造', async () => {
+  const { impl } = mockFetch([
+    ['api.globalping.io', () => jsonRes({ error: 'down' }, 500)],
+    ['dns.alidns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+    ['doh.pub', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+    ['cloudflare-dns.com', () => jsonRes({ Status: 0, Answer: [{ type: 1, data: '1.2.3.4' }] })],
+    ['api.ip.sb', () => jsonRes({ country: 'CN', city: 'Hangzhou', isp: 'mock' })],
+  ]);
+  const r = await diag.runDiagnoseItem('example.com', 'multiprobe', { fetchImpl: impl });
+  assert.equal(r.status, 'pass');
+  assert.equal(r.detail.source, 'doh');
+  assert.ok(String(r.detail.limitation).includes('第三方拨测'));
+});
+await check('未知诊断项抛错', async () => {
+  await assert.rejects(() => diag.runDiagnoseItem('example.com', 'bogus', {}));
+});
+
+console.log('逆地理（mock 高德）');
+await check('未配 AMAP_WEB_KEY → 501；坐标非法 → 400', async () => {
+  assert.equal((await geo.reverseGeocode(39.9, 116.4, {})).status, 501);
+  assert.equal((await geo.reverseGeocode('x', 116.4, { apiKey: 'k' })).status, 400);
+  assert.equal((await geo.reverseGeocode(91, 116.4, { apiKey: 'k' })).status, 400);
+});
+await check('高德成功 → POI 名优先；业务错误 → 502', async () => {
+  const okMock = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['restapi.amap.com', (url) => {
+      assert.ok(url.includes('location=116.4,39.9'), 'location 须 lng,lat 顺序');
+      return jsonRes({
+        status: '1',
+        regeocode: {
+          formatted_address: '北京市朝阳区望京街道望京SOHO',
+          addressComponent: { city: [], district: '朝阳区' },
+          pois: [{ name: '望京SOHO' }],
+        },
+      });
+    }],
+  ]);
+  const r = await geo.reverseGeocode(39.9, 116.4, { apiKey: 'k', fetchImpl: okMock.impl });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.name, '望京SOHO');
+  const badMock = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['restapi.amap.com', () => jsonRes({ status: '0', info: 'INVALID_USER_KEY', infocode: '10001' })],
+  ]);
+  assert.equal((await geo.reverseGeocode(39.9, 116.4, { apiKey: 'k', fetchImpl: badMock.impl })).status, 502);
+});
+await check('pickNameAndAddress 四级兜底', () => {
+  assert.equal(geo.pickNameAndAddress({ formatted_address: 'A市B区C路1号', addressComponent: { city: 'A市', district: 'B区', streetNumber: { street: 'C路', number: '1号' } } }).name, 'C路1号');
+  assert.equal(geo.pickNameAndAddress({ formatted_address: 'A市B区', addressComponent: { city: 'A市', district: 'B区' } }).name, 'A市B区');
+  assert.equal(geo.pickNameAndAddress(undefined).name, '');
+});
+
+console.log('微信步数解密/提取');
+/** 模拟微信加密：明文按 32 字节 PKCS#7 填充后 AES-256-CBC 加密 */
+async function wechatEncrypt(plain: string, keyBytes: Uint8Array, ivBytes: Uint8Array): Promise<string> {
+  const data = new TextEncoder().encode(plain);
+  const pad = 32 - (data.length % 32);
+  const padded = new Uint8Array(data.length + pad);
+  padded.set(data);
+  padded.fill(pad, data.length);
+  const key = await crypto.subtle.importKey('raw', keyBytes as BufferSource, 'AES-CBC', false, ['encrypt']);
+  const out = new Uint8Array(padded.length);
+  let prev: Uint8Array = ivBytes;
+  for (let off = 0; off < padded.length; off += 16) {
+    const enc = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-CBC', iv: prev as BufferSource }, key, padded.subarray(off, off + 16) as BufferSource,
+    ));
+    out.set(enc.subarray(0, 16), off);
+    prev = enc.subarray(0, 16);
+  }
+  let bin = '';
+  for (const b of out) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+const b64 = (bytes: Uint8Array) => {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+await check('decryptWeRunData 往返（pad 17~32 与 pad ≤16 两档）', async () => {
+  const keyBytes = crypto.getRandomValues(new Uint8Array(32));
+  const ivBytes = crypto.getRandomValues(new Uint8Array(16));
+  for (const filler of ['', 'x'.repeat(20), 'y'.repeat(40)]) {
+    const payload = JSON.stringify({
+      stepInfoList: [{ step: 1234, timestamp: 1765584000000 }],
+      filler,
+    });
+    const enc = await wechatEncrypt(payload, keyBytes, ivBytes);
+    const dec = await stepsMod.decryptWeRunData(enc, b64(keyBytes), b64(ivBytes));
+    assert.equal(dec.stepInfoList?.[0]?.step, 1234, `filler=${filler.length}`);
+  }
+});
+await check('extractSteps：同日最后一条为累计、秒级时间戳自适应、东八区切日', () => {
+  const day1 = Date.parse('2026-12-12T02:00:00Z'); // 上海 10:00
+  const day1Later = Date.parse('2026-12-12T14:00:00Z'); // 上海 22:00
+  const day2 = Date.parse('2026-12-12T16:30:00Z'); // 上海次日 00:30
+  const { today, series } = stepsMod.extractSteps([
+    { step: 100, timestamp: day1 },
+    { step: 900, timestamp: Math.floor(day1Later / 1000) }, // 秒级
+    { step: 50, timestamp: day2 },
+  ], 7);
+  assert.deepEqual(series, [
+    { day: '2026-12-12', steps: 900 },
+    { day: '2026-12-13', steps: 50 },
+  ]);
+  assert.equal(today, 50);
+  assert.equal(stepsMod.toDayKey(day2), '2026-12-13');
+});
+
+console.log('ASR（mock 上游）');
+const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 1, 2, 3]);
+const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+await check('未配置供应商 → 503；非法 audioUrl → 400', async () => {
+  const noCfg = await asr.handleAsr({ asr: true, audioUrl: 'https://x.example.com/a.m4a' }, { config: {} });
+  assert.equal(noCfg.status, 503);
+  const bad = await asr.handleAsr(
+    { asr: true, audioUrl: 'https://evil.example.com/api/storage/public/other-bucket/a.m4a' },
+    { config: { baiduApiKey: 'ak', baiduSecretKey: 'sk' }, readOwnObject: async () => ({ buffer: wavBytes, error: null }) },
+  );
+  assert.equal(bad.status, 400);
+});
+await check('parseOwnStorageRef：相对/历史域名+签名 query/R2 直链，穿越与异桶拒绝', () => {
+  assert.equal(asr.parseOwnStorageRef('/api/storage/public/chat-media/u1/v.m4a')?.path, 'u1/v.m4a');
+  assert.equal(
+    asr.parseOwnStorageRef('https://old.example.com/api/storage/public/chat-media/u1/v.m4a?exp=1&sig=x')?.path,
+    'u1/v.m4a',
+  );
+  assert.equal(
+    asr.parseOwnStorageRef('https://pub-abc.r2.dev/chat-media/u1/v.m4a', 'https://pub-abc.r2.dev')?.bucket,
+    'chat-media',
+  );
+  assert.equal(asr.parseOwnStorageRef('/api/storage/public/chat-media/../secret'), null);
+  assert.equal(asr.parseOwnStorageRef('/api/storage/public/avatars/u1/a.png'), null);
+  assert.equal(asr.parseOwnStorageRef('https://pub-abc.r2.dev/chat-media/u1/v.m4a'), null);
+});
+await check('validateLegacyAudioUrl：meoo/supabase 放行，仿冒域名拒绝', () => {
+  assert.ok(asr.validateLegacyAudioUrl('https://mp-api.meoo.host/mp-api/app1/storage/v1/object/public/chat-media/v.m4a'));
+  assert.ok(asr.validateLegacyAudioUrl('https://abc.supabase.co/storage/v1/object/public/chat-media/v.m4a'));
+  assert.equal(asr.validateLegacyAudioUrl('https://abc.supabase.co.evil.com/storage/v1/object/public/chat-media/v.m4a'), null);
+  assert.equal(asr.validateLegacyAudioUrl('https://abc.supabase.co/storage/v1/object/public/avatars/a.png'), null);
+});
+await check('validateAsrBaseUrl 白名单', () => {
+  assert.equal(asr.validateAsrBaseUrl('https://api.openai.com/v1/'), 'https://api.openai.com/v1');
+  assert.equal(asr.validateAsrBaseUrl('http://api.openai.com/v1'), null);
+  assert.equal(asr.validateAsrBaseUrl('https://evil.example.com/v1'), null);
+  assert.equal(asr.validateAsrBaseUrl('https://127.0.0.1/v1'), null);
+});
+await check('百度通道：自有 storage 直读 → token 缓存 → 文本；mp3 嗅探 415', async () => {
+  asr._resetBaiduTokenCacheForTest();
+  let tokenCalls = 0;
+  const { impl } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['aip.baidubce.com', () => { tokenCalls += 1; return jsonRes({ access_token: 'tok', expires_in: 2592000 }); }],
+    ['vop.baidu.com', (_url, init) => {
+      const payload = JSON.parse(String(init.body));
+      assert.equal(payload.format, 'wav');
+      assert.equal(payload.len, wavBytes.byteLength);
+      return jsonRes({ err_no: 0, result: ['你好', '世界'] });
+    }],
+  ]);
+  const deps = {
+    config: { baiduApiKey: 'ak', baiduSecretKey: 'sk' },
+    fetchImpl: impl,
+    readOwnObject: async () => ({ buffer: wavBytes, error: null }),
+  };
+  const r1 = await asr.handleAsr({ asr: true, audioUrl: 'https://api.example.com/api/storage/public/chat-media/u1/v.wav' }, deps);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.text, '你好世界');
+  const r2 = await asr.handleAsr({ asr: true, audioUrl: '/api/storage/public/chat-media/u1/v.wav' }, deps);
+  assert.equal(r2.status, 200);
+  assert.equal(tokenCalls, 1, 'token 应走缓存');
+  const r3 = await asr.handleAsr(
+    { asr: true, audioUrl: '/api/storage/public/chat-media/u1/v.m4a' },
+    { ...deps, readOwnObject: async () => ({ buffer: mp3Bytes, error: null }) },
+  );
+  assert.equal(r3.status, 415);
+});
+await check('百度 err_no=4 额度 → 429；自有文件不存在 → 404', async () => {
+  asr._resetBaiduTokenCacheForTest();
+  const { impl } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['aip.baidubce.com', () => jsonRes({ access_token: 'tok', expires_in: 2592000 })],
+    ['vop.baidu.com', () => jsonRes({ err_no: 4, err_msg: 'quota' })],
+  ]);
+  const deps = {
+    config: { baiduApiKey: 'ak', baiduSecretKey: 'sk' },
+    fetchImpl: impl,
+    readOwnObject: async () => ({ buffer: wavBytes, error: null }),
+  };
+  assert.equal((await asr.handleAsr({ asr: true, audioBase64: b64(wavBytes), fileName: 'v.wav' }, deps)).status, 429);
+  const missing = await asr.handleAsr(
+    { asr: true, audioUrl: '/api/storage/public/chat-media/u1/gone.wav' },
+    { ...deps, readOwnObject: async () => ({ buffer: null, error: new Error('文件不存在') }) },
+  );
+  assert.equal(missing.status, 404);
+});
+await check('OpenAI 兼容通道：base64 原生路径 → 文本；上游 429 透传', async () => {
+  const { impl, calls } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['api.openai.com/v1/audio/transcriptions', () => jsonRes({ text: ' hello ' })],
+  ]);
+  const r = await asr.handleAsr(
+    { asr: true, audioBase64: b64(wavBytes), fileName: 'v.wav' },
+    { config: { asrBaseUrl: 'https://api.openai.com/v1', asrApiKey: 'k', asrModel: 'whisper-1' }, fetchImpl: impl },
+  );
+  assert.equal(r.status, 200);
+  assert.equal(r.body.text, 'hello');
+  assert.ok(calls.some((c) => c.includes('/audio/transcriptions')));
+  const limited = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['api.openai.com', () => jsonRes({ error: 'rate' }, 429)],
+  ]);
+  const r2 = await asr.handleAsr(
+    { asr: true, audioBase64: b64(wavBytes) },
+    { config: { asrBaseUrl: 'https://api.openai.com/v1', asrApiKey: 'k', asrModel: 'm' }, fetchImpl: limited.impl },
+  );
+  assert.equal(r2.status, 429);
+});
+await check('历史 Supabase URL 下载识别（白名单+SSRF 路径）', async () => {
+  asr._resetBaiduTokenCacheForTest();
+  const { impl } = mockFetch([
+    dohPublic, dohResolvePublic,
+    ['mp-api.meoo.host', () => new Response(wavBytes as BodyInit, { status: 200, headers: { 'content-type': 'audio/wav' } })],
+    ['aip.baidubce.com', () => jsonRes({ access_token: 'tok', expires_in: 2592000 })],
+    ['vop.baidu.com', () => jsonRes({ err_no: 0, result: ['存量语音'] })],
+  ]);
+  const r = await asr.handleAsr(
+    { asr: true, audioUrl: 'https://mp-api.meoo.host/mp-api/app1/storage/v1/object/public/chat-media/v.wav' },
+    { config: { baiduApiKey: 'ak', baiduSecretKey: 'sk' }, fetchImpl: impl },
+  );
+  assert.equal(r.status, 200);
+  assert.equal(r.body.text, '存量语音');
+});
+
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
