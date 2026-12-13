@@ -47,3 +47,23 @@ R2_SECRET_ACCESS_KEY=
 # 微信小程序登录 jscode2session（不配则微信登录返回 WX_CONFIG_MISSING）
 # WX_APP_ID=
 # WX_APP_SECRET=
+
+# 语音转文字 ASR（可选）：百度短语音识别优先（AK+SK 成对），
+# 否则 OpenAI 兼容 /audio/transcriptions（ASR_BASE_URL 须命中后端 https 白名单）。
+# 都不配则 ASR 端点返回 503 未配置。
+# BAIDU_API_KEY=
+# BAIDU_SECRET_KEY=
+# ASR_BASE_URL=
+# ASR_API_KEY=
+# ASR_MODEL=
+
+# 逆地理编码：高德 Web 服务 Key（不配则逆地理返回 501，前端降级显示坐标）
+# AMAP_WEB_KEY=
+
+# 网络诊断 multiprobe 的 17CE 增强源 token（可选，Globalping 主源免 key）
+# PROBE_17CE_TOKEN=
+
+# 媒体签名 URL（非密钥，也可写 wrangler.workers.jsonc vars；密钥由 JWT_SECRET 派生）
+# MEDIA_SIGNING_MODE=compat
+# MEDIA_SIGNED_URL_TTL_SECONDS=600
+# MEDIA_SIGNED_BUCKETS=chat-media

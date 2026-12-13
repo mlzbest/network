@@ -63,11 +63,25 @@ function getSmtpSender(): SmtpSender | undefined {
 
 const has = (v: string | undefined): v is string => typeof v === 'string' && v.trim() !== '';
 
-/** 返回可用的发信配置；缺配置返回 null，调用方据此提前返回 RESET_CONFIG_MISSING。 */
-export function getMailConfig(source: MailEnv = env): MailConfig | null {
+/**
+ * 返回可用的发信配置；缺配置返回 null，调用方据此提前返回 RESET_CONFIG_MISSING。
+ *
+ * ⚠️ SMTP 就绪判定必须包含「投递器已注入」：Workers 只配了 RECOVERY_SMTP_*
+ * 时旧逻辑会返回 smtp 配置，调用方以为通道就绪、写下验证码哈希后发送才失败，
+ * 再回滚并回通用成功（防枚举）——用户永远收不到邮件且无任何报错信号。
+ * 现在无注入时 SMTP 视为未配置：auto 直接跳过它选 Resend/HTTP，
+ * 只配 SMTP 的 Workers 会在发信前就以 503 RESET_CONFIG_MISSING 明示。
+ * opts.smtpAvailable 仅供单测注入，生产走 globalThis 注入判定。
+ */
+export function getMailConfig(
+  source: MailEnv = env,
+  opts: { smtpAvailable?: boolean } = {},
+): MailConfig | null {
   const from = (source.RECOVERY_MAIL_FROM || source.RECOVERY_SMTP_USER || '').trim();
   const timeoutMs = source.RECOVERY_MAIL_TIMEOUT_MS || 15_000;
+  const smtpInjected = opts.smtpAvailable ?? Boolean(getSmtpSender());
   const smtpReady =
+    smtpInjected &&
     has(source.RECOVERY_SMTP_HOST) &&
     has(source.RECOVERY_SMTP_USER) &&
     has(source.RECOVERY_SMTP_PASS) &&

@@ -30,7 +30,14 @@
     "PUBLIC_BASE_URL": "https://api.maolizheng.asia",
     "STORAGE_DRIVER": "r2",
     "R2_REGION": "auto",
-    "R2_TIMEOUT_MS": "15000"
+    "R2_TIMEOUT_MS": "15000",
+    // 媒体签名 URL：compat=无签名仍可读（默认）；enforce 前置见 backend/src/storage/signing.ts
+    "MEDIA_SIGNING_MODE": "compat",
+    "MEDIA_SIGNED_URL_TTL_SECONDS": "600",
+    "MEDIA_SIGNED_BUCKETS": "chat-media"
+    // 密钥类（走 wrangler secret / .dev.vars + put-secrets，勿写进 vars）：
+    // JWT_SECRET / R2_* / RESEND_API_KEY / RECOVERY_MAIL_* / WX_APP_SECRET /
+    // BAIDU_API_KEY / BAIDU_SECRET_KEY / ASR_API_KEY / AMAP_WEB_KEY / PROBE_17CE_TOKEN
   },
 
   // 小程序 request 合法域名要求可备案的自定义域，workers.dev 不能用于生产。

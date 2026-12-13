@@ -77,6 +77,19 @@ const schema = z
     // 微信小程序登录（jscode2session 所需，可选）
     WX_APP_ID: z.string().optional(),
     WX_APP_SECRET: z.string().optional(),
+    // ── 外部能力（原承载层/Edge 函数迁入 backend，全部可选、缺配时对应端点
+    //    如实返回未配置，不影响其余功能）──
+    // 语音转文字：百度短语音识别优先（AK+SK 成对），否则 OpenAI 兼容
+    // /audio/transcriptions（ASR_BASE_URL 须命中 edge/asr.ts 的 https 白名单）。
+    BAIDU_API_KEY: z.string().optional(),
+    BAIDU_SECRET_KEY: z.string().optional(),
+    ASR_BASE_URL: z.string().optional(),
+    ASR_API_KEY: z.string().optional(),
+    ASR_MODEL: z.string().optional(),
+    // 逆地理编码：高德 Web 服务 Key（不配 → 501，前端降级显示坐标）
+    AMAP_WEB_KEY: z.string().optional(),
+    // 网络诊断 multiprobe 的 17CE 增强源 token（可选，Globalping 主源免 key）
+    PROBE_17CE_TOKEN: z.string().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.STORAGE_DRIVER !== 'r2') return;

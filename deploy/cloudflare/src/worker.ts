@@ -57,6 +57,18 @@ export interface Env {
   RECOVERY_MAIL_FROM?: string;
   WX_APP_ID?: string;
   WX_APP_SECRET?: string;
+  // 外部能力（ASR / 逆地理 / 诊断增强源，全部可选，缺配对应端点如实降级）
+  BAIDU_API_KEY?: string;
+  BAIDU_SECRET_KEY?: string;
+  ASR_BASE_URL?: string;
+  ASR_API_KEY?: string;
+  ASR_MODEL?: string;
+  AMAP_WEB_KEY?: string;
+  PROBE_17CE_TOKEN?: string;
+  // 媒体签名 URL（非密钥，可走 vars；密钥由 JWT_SECRET 派生）
+  MEDIA_SIGNING_MODE?: string;
+  MEDIA_SIGNED_URL_TTL_SECONDS?: string;
+  MEDIA_SIGNED_BUCKETS?: string;
 
   // vars（wrangler.workers.jsonc）
   NODE_ENV?: string;
@@ -81,6 +93,10 @@ const SCALAR_ENV_KEYS = [
   'MAIL_DRIVER', 'RESEND_API_KEY', 'RESEND_API_URL',
   'RECOVERY_MAIL_API_URL', 'RECOVERY_MAIL_API_KEY', 'RECOVERY_MAIL_TIMEOUT_MS',
   'WX_APP_ID', 'WX_APP_SECRET',
+  'BAIDU_API_KEY', 'BAIDU_SECRET_KEY',
+  'ASR_BASE_URL', 'ASR_API_KEY', 'ASR_MODEL',
+  'AMAP_WEB_KEY', 'PROBE_17CE_TOKEN',
+  'MEDIA_SIGNING_MODE', 'MEDIA_SIGNED_URL_TTL_SECONDS', 'MEDIA_SIGNED_BUCKETS',
 ] as const;
 
 interface InjectResponse {
