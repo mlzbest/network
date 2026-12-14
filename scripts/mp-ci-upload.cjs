@@ -1,5 +1,7 @@
 // GitHub Actions: upload + preview QR (key from env secret, never in repo)
-const ci = require('miniprogram-ci');
+// MP_CI_PATH points at a known-good install; the repo's transitive
+// miniprogram-ci (via Taro plugin) is broken (_lruCache is not a constructor).
+const ci = require(process.env.MP_CI_PATH || 'miniprogram-ci');
 const fs = require('fs');
 const path = require('path');
 const keyPath = path.join(__dirname, '..', '.mp-private.key');
