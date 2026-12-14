@@ -34,3 +34,7 @@
 - ❌ receiveMessage 里每条消息同步 setStorageSync 写缓存 → 同步 IO 每次序列化+磁盘写 5-20ms，连发时阻塞主线程 → 缓存写入移入 100ms 合并窗口，只写一次
 - ❌ 图片消息 Image 不加 lazy-load → 长会话几百个 Image 同时挂载并发请求 → 加 `lazy-load` 属性
 - 延迟量化日志是排查消息实时性的关键：chat 页与 app.tsx 全局订阅都打印「服务端 created_at → 本机收到」的毫秒差，先看日志确认延迟发生在推送层还是渲染层，再对症下药
+
+## 发布流程（mao 2026-12-14 定）
+- 每轮优化完成并推送 main 后，直接触发 GitHub Actions workflow「Upload WeChat Mini Program」上传开发版，版本号在上次基础上 patch+1（首版 2.0.0），desc 写本轮要点；下载 preview-qr artifact，把预览二维码发给 mao 扫码验收，不用再等他确认。
+- 正式版提交审核/发布/强制更新仍由 mao 在公众平台操作。
