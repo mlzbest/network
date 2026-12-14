@@ -1,0 +1,43 @@
+name: Upload WeChat Mini Program
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version
+        required: true
+        default: 2.0.0
+      desc:
+        description: Description
+        required: false
+        default: selfhost
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Build weapp (selfhost)
+        env:
+          VITE_AUTH_BACKEND: selfhost
+          VITE_SELFHOST_API_BASE: https://api.maolizheng.asia
+        run: pnpm build:weapp
+      - name: Upload + preview QR
+        env:
+          MP_UPLOAD_PRIVATE_KEY: ${{ secrets.MP_UPLOAD_PRIVATE_KEY }}
+          MP_VERSION: ${{ inputs.version }}
+          MP_DESC: ${{ inputs.desc }}
+        run: |
+          # Install outside the repo: package.json preinstall (only-allow pnpm)
+          # would reject an in-repo `npm install`.
+          mkdir -p /tmp/mp-ci && cd /tmp/mp-ci && npm init -y >/dev/null && npm install miniprogram-ci@2.1.31
+          cd "$GITHUB_WORKSPACE"
+          NODE_PATH=/tmp/mp-ci/node_modules node scripts/mp-ci-upload.cjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-qr
+          path: preview-qr.jpg
