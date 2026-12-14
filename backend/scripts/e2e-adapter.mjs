@@ -195,6 +195,67 @@ section('适配器 storage');
   check('getPublicUrl → 拼出可访问路径', typeof data?.publicUrl === 'string' && data.publicUrl.includes('/api/storage/public/'), data);
 }
 
+// ── 删除整个会话（deleteConversation 真实链路：upsert 标记 + purge RPC）──────
+// ⚠️ 回归：适配层曾缺 .upsert()，selfhost 下删会话直接 TypeError；
+//    smoke 直测 RPC 绕过了前端链路没测出来，此处必须走适配器全链路。
+section('适配器 删除整个会话（upsert + purge）');
+{
+  const mark = () =>
+    sb
+      .from('conversation_deletes')
+      .upsert({ conversation_id: convId, user_id: myId }, { onConflict: 'conversation_id,user_id' })
+      .select('id');
+  const first = await mark();
+  check('upsert 删除标记 → 返回行', !first.error && first.data?.length === 1, first);
+  const again = await mark();
+  check('重复 upsert 幂等 → 仍返回行（不误判 RLS 拦截）', !again.error && again.data?.length === 1, again);
+
+  const purge1 = await sb.rpc('purge_conversation_if_both_deleted', { _conversation_id: convId });
+  check('单方删除 purge → false（保留给对方）', purge1.data === false && !purge1.error, purge1);
+
+  const mine = await sb.rpc('get_conversation_summaries', {});
+  check(
+    '删后本人列表隐藏该会话',
+    !(mine.data ?? []).some((x) => x.conversation_id === convId),
+    mine.data,
+  );
+  const peerSummaries = await fetch(`${BASE}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${peerToken}` },
+    body: JSON.stringify({ name: 'get_conversation_summaries', params: {} }),
+  }).then((r) => r.json());
+  check(
+    '对方列表不受影响',
+    (peerSummaries?.data ?? []).some((x) => x.conversation_id === convId),
+    peerSummaries,
+  );
+
+  // 对方也删 → purge 彻底清理
+  const peerMark = await fetch(`${BASE}/api/db`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${peerToken}` },
+    body: JSON.stringify({
+      op: 'upsert',
+      table: 'conversation_deletes',
+      columns: 'id',
+      values: { conversation_id: convId, user_id: peerId },
+      onConflict: 'conversation_id,user_id',
+    }),
+  }).then((r) => r.json());
+  check('对方 upsert 删除标记 → 返回行', !peerMark.error && peerMark.data?.length === 1, peerMark);
+  const purge2 = await fetch(`${BASE}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${peerToken}` },
+    body: JSON.stringify({
+      name: 'purge_conversation_if_both_deleted',
+      params: { _conversation_id: convId },
+    }),
+  }).then((r) => r.json());
+  check('双方删除 purge → true（彻底清理）', purge2?.data === true, purge2);
+  const gone = await sb.from('conversations').select('id').eq('id', convId);
+  check('purge 后会话行已消失', !gone.error && (gone.data ?? []).length === 0, gone);
+}
+
 // ── 登出 ───────────────────────────────────────────────────────────────────
 section('适配器 signOut');
 {

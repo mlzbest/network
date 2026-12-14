@@ -30,6 +30,8 @@ export interface QuerySpec {
   table: string;
   columns?: string;
   values?: Record<string, unknown>;
+  /** upsert 冲突目标列（逗号分隔），对齐 supabase-js onConflict */
+  onConflict?: string;
   filters?: Filter[];
   order?: OrderSpec[];
   limit?: number;
@@ -189,6 +191,14 @@ const UPDATE_WRITABLE: Record<string, Set<string>> = {
   user_we_run_steps: new Set(['steps', 'updated_at']),
 };
 
+/** 客户端 upsert 白名单：本人标记/本人数据表（删除标记走这里，见 deleteConversation） */
+const UPSERT_ALLOWED_TABLES = new Set([
+  'conversation_deletes',
+  'message_deletes',
+  'message_visibility',
+  'user_we_run_steps',
+]);
+
 /**
  * 执行一次查询。返回 { data, error }，形状对齐 supabase-js。
  */
@@ -247,7 +257,13 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 
-    if (op === 'insert') {
+    if (op === 'insert' || op === 'upsert') {
+      // upsert 只放行「本人标记/本人数据」类表：messages/conversations/profiles
+      // 若放行，冲突更新可改写他人行（enforceInsertOwner 只绑新行所有者，
+      // 挡不住 ON CONFLICT 命中既有行后的 UPDATE 部分）。
+      if (op === 'upsert' && !UPSERT_ALLOWED_TABLES.has(table)) {
+        return { data: null, error: { message: `不允许客户端 upsert: ${table}` } };
+      }
       const values = await enforceInsertOwner(table, spec.values ?? {}, uid);
       for (const c of Object.keys(values)) {
         if ((SENSITIVE_COLUMNS[table] ?? []).includes(c)) {
@@ -259,11 +275,32 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
         return { data: null, error: { message: 'insert 至少需要一个字段' } };
       }
       const placeholders = cols.map((c) => b.next((values as any)[c]));
-      const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders.join(
-        ', ',
-      )}) RETURNING *`;
+      let sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
+      if (op === 'upsert') {
+        const conflictCols = (spec.onConflict ?? '')
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean);
+        if (conflictCols.length === 0) {
+          return { data: null, error: { message: 'upsert 必须指定 onConflict 列' } };
+        }
+        for (const c of conflictCols) {
+          if (!isKnownColumn(table, c) || !cols.includes(c)) {
+            return { data: null, error: { message: `upsert onConflict 列不合法: ${table}.${c}` } };
+          }
+        }
+        // 冲突时更新非冲突列；无可更新列（如删除标记只有冲突列本身）时
+        // 做一列自赋值空更新——DO NOTHING 在冲突时 RETURNING 零行，
+        // 前端会误判「被 RLS 拦截」。PG/SQLite 均支持 EXCLUDED。
+        const updateCols = cols.filter((c) => !conflictCols.includes(c) && c !== 'id');
+        const sets = updateCols.length
+          ? updateCols.map((c) => `${c} = EXCLUDED.${c}`)
+          : [`${conflictCols[0]} = EXCLUDED.${conflictCols[0]}`];
+        sql += ` ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${sets.join(', ')}`;
+      }
+      sql += ' RETURNING *';
       const res = await query(sql, b.values);
-      // insert 同样要支持 .select(...).single()：PostgREST 语义下返回插入行本身
+      // insert/upsert 同样要支持 .select(...).single()：PostgREST 语义下返回写入行本身
       return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
     }
 

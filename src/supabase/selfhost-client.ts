@@ -1,7 +1,7 @@
 /**
  * 自建后端客户端适配器（selfhost）。
  *
- * 提供与 `@supabase/supabase-js` 高度兼容的调用面：`.from().select/insert/update/delete`
+ * 提供与 `@supabase/supabase-js` 高度兼容的调用面：`.from().select/insert/upsert/update/delete`
  * 链式构造器（可 await）、`.rpc()`、`.auth.*`、`.storage.*`、`.channel()`。
  * 业务代码（15+ 文件）无需逐处改写，只需把 `VITE_AUTH_BACKEND` 设为 `selfhost`，
  * 底层即从 Meoo Cloud 网关切到本地 Node + Postgres 后端。
@@ -99,9 +99,10 @@ type Filter = {
 };
 
 class ShQueryBuilder {
-  private op: 'select' | 'insert' | 'update' | 'delete' = 'select';
+  private op: 'select' | 'insert' | 'upsert' | 'update' | 'delete' = 'select';
   private columns = '*';
   private values: Record<string, unknown> | Record<string, unknown>[] = {};
+  private onConflict?: string;
   private filters: Filter[] = [];
   private orderBy: Array<{ c: string; asc?: boolean; nullsFirst?: boolean }> = [];
   private limitN?: number;
@@ -121,6 +122,17 @@ class ShQueryBuilder {
   insert(values: Record<string, unknown> | Record<string, unknown>[]) {
     this.op = 'insert';
     this.values = values;
+    return this;
+  }
+  upsert(
+    values: Record<string, unknown> | Record<string, unknown>[],
+    options?: { onConflict?: string },
+  ) {
+    // ⚠️ 曾缺失此方法：deleteConversation 的删除标记 upsert 在 selfhost 下
+    // 直接 TypeError（legacy PostgREST 有 upsert，适配层漏了）→ 删整个会话报错。
+    this.op = 'upsert';
+    this.values = values;
+    this.onConflict = options?.onConflict;
     return this;
   }
   update(values: Record<string, unknown>) {
@@ -194,6 +206,7 @@ class ShQueryBuilder {
       table: this.table,
       columns: this.columns,
       values: this.values,
+      onConflict: this.onConflict,
       filters: this.filters,
       order: this.orderBy,
       limit: this.limitN,

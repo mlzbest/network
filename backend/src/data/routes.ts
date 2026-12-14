@@ -30,7 +30,7 @@ function broadcastChange(
 }
 
 export async function dataRouter(app: FastifyInstance) {
-  // 通用数据接口：替代 supabase.from().select/insert/update/delete
+  // 通用数据接口：替代 supabase.from().select/insert/upsert/update/delete
   app.post('/api/db', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
@@ -43,7 +43,8 @@ export async function dataRouter(app: FastifyInstance) {
     // 写操作后广播变更（替代 postgres_changes）
     if (spec.op !== 'select' && !result.error) {
       const rows = Array.isArray(result.data) ? result.data : result.data ? [result.data] : [];
-      const eventType = spec.op === 'insert' ? 'INSERT' : spec.op === 'update' ? 'UPDATE' : 'DELETE';
+      const eventType =
+        spec.op === 'insert' || spec.op === 'upsert' ? 'INSERT' : spec.op === 'update' ? 'UPDATE' : 'DELETE';
       for (const row of rows) {
         broadcastChange(spec.table, eventType, spec.op === 'delete' ? null : row, spec.op === 'delete' ? row : undefined);
       }

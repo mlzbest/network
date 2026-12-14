@@ -1,7 +1,7 @@
 import { query } from '../db/pool.js';
 import { isKnownColumn } from '../db/schema-map.js';
 
-export type Op = 'select' | 'insert' | 'update' | 'delete';
+export type Op = 'select' | 'insert' | 'upsert' | 'update' | 'delete';
 
 /**
  * 会话参与者判定（/api/poll 与 purge RPC 共用同一口径）：
@@ -34,10 +34,10 @@ export function ownershipWhere(
       if (op === 'select') return null; // 可读全部
       return { sql: 'id = ?', params: [uid] };
     case 'conversations':
-      if (op === 'insert') return null; // 由 enforceInsertOwner 单独校验参与者
+      if (op === 'insert' || op === 'upsert') return null; // 由 enforceInsertOwner 单独校验参与者
       return { sql: '(user1_id = ? OR user2_id = ?)', params: [uid, uid] };
     case 'messages': {
-      if (op === 'insert') return null; // 由 enforceInsertOwner 校验会话归属 + 发送者
+      if (op === 'insert' || op === 'upsert') return null; // 由 enforceInsertOwner 校验会话归属 + 发送者
       const sql =
         'conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?)';
       return { sql, params: [uid, uid] };

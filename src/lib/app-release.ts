@@ -66,6 +66,7 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.0.2', date: '2026-12-14' },
   { version: '2.0.1', date: '2026-12-14' },
   { version: '2.0.0', date: '2026-12-14' },
   // ── 旧纪元（Meoo 时代纯数字发布序号，2026-10）──
@@ -94,6 +95,15 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.0.2',
+    date: '2026-12-14',
+    title: '修复删除整个会话报错',
+    items: [
+      '修复自建后端模式下删除整个会话直接报错的问题（适配层补齐 upsert，后端同步支持）',
+      '单方删除仅对自己隐藏、双方都删除才彻底清理的语义不变',
+    ],
+  },
   {
     version: '2.0.1',
     date: '2026-12-14',
