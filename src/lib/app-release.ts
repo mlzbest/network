@@ -1,28 +1,26 @@
 /**
  * 应用更新日志——**版本号的唯一真源**。
  *
- * ⚠️ 版本口径（发版只改这一处）：
- * - 版本号一律是**纯数字的发布序号**（如 `64`），对外统一渲染成 `V64`（大写 V）。
- *   微信后台每次上传发布都会把版本号 +1，所以「关于」行显示的 V 号就是微信后台的发布版本号；
+ * ⚠️ 版本口径（2026-12-14 起，语义化版本纪元；发版只改这一处）：
+ * - 当前纪元用**语义化版本**（如 `2.0.1`），与 GitHub Actions 上传微信时填的版本号
+ *   完全一致，对外渲染成 `v2.0.1`；每轮优化 patch+1（见仓库 AGENTS.md 发布流程）；
+ * - 2026-10 的 V60~V75 是**旧纪元**（Meoo 时代纯数字发布序号），条目保留可查，
+ *   渲染为 `V75` 并在列表中以「旧纪元」分隔线归档，排序恒在语义化版本之后；
  * - `CHANGELOG[0].version` 即「当前发布版本」。profile 页「关于」行取构建期注入的全局常量
  *   `APP_RELEASE_VERSION`，`<ChangelogList>` 的「当前版本」徽标取本文件导出的
  *   `RELEASE_VERSION`——两者由同一处派生，永远相等，不存在第二份人工维护的副本；
  * - `config/index.ts` 在**构建期**读取本文件顶部条目，把 `package.json` 的 version 自动对齐
- *   过去（mini-ci 上传时 package.json 的 version 就是微信后台的版本号），并把同一个值注入为
- *   全局常量。人工只需维护 CHANGELOG，杜绝「上显 V1、下显 V64」这类漂移；
- * - 正式版里微信会回包真实版本号（`getAccountInfoSync().miniProgram.version`），此时以微信
- *   为准；开发版/体验版该字段为空串，回落到本文件的值。
- *
- * ⚠️ 历史坑（勿回退）：版本号曾用语义化 `1.4.0`，与微信后台的递增发布号（如 64）对不上，
- * 用户看到的「关于」版本和后台实际发布版本不一致。现统一为纯数字发布序号。
- * 另一个历史坑：package.json 的 version 长期停在脚手架占位 `1.0.0` 从不递增，导致「关于」永远
- * 显示同一版本。现在只需维护 CHANGELOG。
+ *   过去，并把同一个值注入为全局常量。人工只需维护本文件，杜绝版本漂移；
+ * - 正式版里微信会回包真实版本号（`getAccountInfoSync().miniProgram.version`，即上传时
+ *   填的语义化版本），此时以微信为准；开发版/体验版该字段为空串，回落到本文件的值。
+ * - 根目录 CHANGELOG.md / VERSION_HISTORY.json 只是本文件的镜像摘要，真源永远是这里；
+ *   `scripts/bump-version.js` 会同步改这三处，`scripts/upload.js` 已废弃（走 GitHub Actions）。
  */
 
 import { logDbg } from './logger';
 
 export interface ChangelogEntry {
-  /** 发布序号，纯数字字符串，形如 '64'；渲染时统一补大写 V 前缀（V64） */
+  /** 版本号：当前纪元语义化（如 '2.0.1'，渲染 v2.0.1）；旧纪元纯数字（如 '75'，渲染 V75） */
   version: string;
   /** 上线日期 YYYY-MM-DD（取自该版本最后一次提交的日期） */
   date: string;
@@ -68,6 +66,9 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.0.1', date: '2026-12-14' },
+  { version: '2.0.0', date: '2026-12-14' },
+  // ── 旧纪元（Meoo 时代纯数字发布序号，2026-10）──
   { version: '75', date: '2026-10-16' },
   { version: '74', date: '2026-10-11' },
   { version: '73', date: '2026-10-10' },
@@ -93,6 +94,30 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.0.1',
+    date: '2026-12-14',
+    title: '版本号体系统一与隐私遮罩图案',
+    items: [
+      '版本号改为语义化版本，与微信后台上传版本号一致；旧版 V60~V75 记录归档保留',
+      '更新日志补齐 2.0 大版本以来的改动说明',
+      '切后台返回时的隐私遮罩加上网络节点图案，不再是纯色一整片',
+    ],
+  },
+  {
+    version: '2.0.0',
+    date: '2026-12-14',
+    title: '全面升级：新后端、安全与深色模式',
+    items: [
+      '后端整体迁移到自建服务（Cloudflare），数据全新开始，账号需重新注册',
+      '多轮安全加固：登录限流、防枚举、改邮箱两步验证、令牌可吊销、媒体签名链接',
+      '速度优化：聊天轮询与已读回执修复、列表渲染提速、包体积瘦身',
+      '新增深色模式：默认跟随系统，也可手动切换浅色/深色',
+      '网络诊断、微信步数、语音转文字、找回密码邮件全部迁入新后端',
+      '发版改为自动上传开发版并出预览二维码，更新更快',
+    ],
+  },
+  // ── 旧纪元（Meoo 时代，V60~V75）──
   {
     version: '75',
     date: '2026-10-16',
@@ -262,20 +287,31 @@ export const CHANGELOG: ChangelogEntry[] = [
 ];
 
 /**
- * 当前发布版本号（纯数字，不带 V 前缀）——由 CHANGELOG 顶部条目派生，**不单独维护副本**。
+ * 当前发布版本号（语义化，如 '2.0.1'，不带 v 前缀）——由 CHANGELOG 顶部条目派生，**不单独维护副本**。
  * 构建期 `config/index.ts` 会把同一个值注入为全局常量 `APP_RELEASE_VERSION`（供 profile 页
  * 「关于」行使用），这里再导出同名常量供 `<ChangelogList>` 等运行时消费，两者永远相等。
  */
 export const RELEASE_VERSION: string = CHANGELOG[0]?.version ?? '0';
 
 /**
- * 版本号对外展示格式：统一补大写 `V` 前缀（`64` → `V64`）。
- * ⚠️ 唯一格式化出口——「关于」行与更新日志条目都必须走它，避免两处大小写/前缀不一致。
- * 已带 V/v 前缀的输入会被归一，防止出现 `VV64`。
+ * 是否旧纪元版本（Meoo 时代纯数字发布序号，如 '75'）。
+ * 当前纪元是语义化版本（含 '.'，如 '2.0.1'）。两纪元靠格式区分，不另加字段。
+ */
+export function isLegacyVersion(version: string | undefined | null): boolean {
+  const raw = normalizeVersion(version);
+  return /^\d+$/.test(raw);
+}
+
+/**
+ * 版本号对外展示格式：语义化版本补小写 v（`2.0.1` → `v2.0.1`），
+ * 旧纪元纯数字补大写 V（`75` → `V75`，与当年叫法一致）。
+ * ⚠️ 唯一格式化出口——「关于」行与更新日志条目都必须走它。
+ * 已带 V/v 前缀的输入会被归一，防止出现 `vv2.0.1`。
  */
 export function formatVersionLabel(version: string | undefined | null): string {
-  const raw = (version ?? '').trim().replace(/^[Vv]/, '');
-  return raw ? `V${raw}` : '';
+  const raw = normalizeVersion(version);
+  if (!raw) return '';
+  return isLegacyVersion(raw) ? `V${raw}` : `v${raw}`;
 }
 
 /** 版本号归一化：剥掉 V/v 前缀与空白，供比较与排序使用 */
@@ -283,18 +319,35 @@ export function normalizeVersion(version: string | undefined | null): string {
   return (version ?? '').trim().replace(/^[Vv]/, '');
 }
 
+/** 解析语义化版本为 [major, minor, patch]；非语义化返回 null */
+function parseSemver(version: string): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(normalizeVersion(version));
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
 /**
  * 版本号降幂比较（新 → 旧）。
  *
- * ⚠️ 必须按**数值**比较，不能按字符串：发布号是纯数字但位数会变（'9' vs '73'），
- *   字符串比较会得出 `'73' < '9'` 的错误顺序。非数字版本号（历史遗留的语义化版本）
- *   统一排到数字版本之后，并按字符串降序兜底，保证顺序稳定。
+ * 规则：语义化版本（当前纪元）恒排在旧纪元纯数字之前；语义化内部按
+ * major/minor/patch 数值降幂；旧纪元内部按数值降幂（不能按字符串，
+ * '9' vs '73' 会排错）；其余异常格式排最后按字符串降序兜底。
  */
 export function compareVersionDesc(a: string, b: string): number {
+  const sa = parseSemver(a);
+  const sb = parseSemver(b);
+  if (sa && sb) {
+    for (let i = 0; i < 3; i++) {
+      if (sa[i] !== sb[i]) return sb[i] - sa[i];
+    }
+    return 0;
+  }
+  if (sa) return -1;
+  if (sb) return 1;
   const na = Number(normalizeVersion(a));
   const nb = Number(normalizeVersion(b));
-  const aNum = Number.isFinite(na);
-  const bNum = Number.isFinite(nb);
+  const aNum = Number.isFinite(na) && normalizeVersion(a) !== '';
+  const bNum = Number.isFinite(nb) && normalizeVersion(b) !== '';
   if (aNum && bNum) return nb - na;
   if (aNum) return -1;
   if (bNum) return 1;
@@ -404,11 +457,10 @@ export function withCurrentVersionPlaceholder(
 ): ChangelogListItem[] {
   const cur = normalizeVersion(currentVersion);
   if (!cur) return list;
-  const curNum = Number(cur);
-  if (!Number.isFinite(curNum)) return list;
-  // 列表为空时无从比较，直接补一条占位（否则用户会看到空列表）
-  const topNum = list.length > 0 ? Number(normalizeVersion(list[0].version)) : NaN;
-  if (Number.isFinite(topNum) && curNum <= topNum) return list;
+  // 只处理当前纪元的语义化版本；旧纪元纯数字（旧正式版回包）不往新列表顶部塞
+  if (!parseSemver(cur)) return list;
+  // 列表首条已 >= 当前版本（含相等）时不补；列表为空则直接补一条占位
+  if (list.length > 0 && compareVersionDesc(cur, list[0].version) >= 0) return list;
   // 已存在同版本号条目（数据已补齐）时不重复插入
   if (list.some((i) => normalizeVersion(i.version) === cur)) return list;
   logDbg(

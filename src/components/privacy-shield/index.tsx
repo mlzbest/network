@@ -8,6 +8,17 @@ import { logDbg } from '@/lib/logger';
 const SHIELD_BG_GRADIENT =
   'linear-gradient(160deg, #0b1f1a 0%, #12332a 45%, #1d4a3a 75%, #0a1712 100%)';
 
+// 遮罩图案层（纯 CSS 多层背景，零图片零包体积）：网络节点母题——
+// 点阵网格 + 两组斜向细线模拟节点连线 + 右上/左下两团柔光晕染，
+// 保留深绿基调但不再是纯色一整片。两模式同为深色遮罩语义，字面量不走 token。
+const SHIELD_PATTERN =
+  'radial-gradient(circle at 82% 12%, rgba(45, 212, 191, 0.20) 0%, rgba(45, 212, 191, 0) 42%),' +
+  'radial-gradient(circle at 12% 88%, rgba(52, 211, 153, 0.16) 0%, rgba(52, 211, 153, 0) 46%),' +
+  'radial-gradient(rgba(167, 243, 208, 0.16) 1.5px, rgba(167, 243, 208, 0) 1.6px),' +
+  'repeating-linear-gradient(115deg, rgba(110, 231, 183, 0.05) 0px, rgba(110, 231, 183, 0.05) 1px, rgba(110, 231, 183, 0) 1px, rgba(110, 231, 183, 0) 72px),' +
+  'repeating-linear-gradient(25deg, rgba(110, 231, 183, 0.04) 0px, rgba(110, 231, 183, 0.04) 1px, rgba(110, 231, 183, 0) 1px, rgba(110, 231, 183, 0) 96px)';
+const SHIELD_PATTERN_SIZE = '100% 100%, 100% 100%, 26px 26px, 100% 100%, 100% 100%';
+
 // 原生 TabBar 仅在 tabBar 页面上有效；hideTabBar/showTabBar 在非 tabBar 页
 // （chat/ai-chat/ping 等）调用会以 Promise reject 报 "hideTabBar:fail fail not
 // tabBar page"，try/catch 吞不住，必须显式 .catch()。与 app.config.ts tabBar.list 保持一致。
@@ -300,14 +311,58 @@ export default function PrivacyShield({ children }: { children: ReactNode }) {
               background: SHIELD_BG_GRADIENT,
             }}
           />
+          {/* 图案层：节点点阵 + 连线纹理 + 光晕，盖在渐变之上、锁图标之下 */}
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              height: '100%',
+              backgroundImage: SHIELD_PATTERN,
+              backgroundSize: SHIELD_PATTERN_SIZE,
+            }}
+          />
           {/* 解锁热区：连续点击3次锁才解除；点其他位置无反应 */}
           <View
             className="relative flex items-center justify-center"
             style={{ zIndex: 1 }}
             onClick={handleLockTap}
           >
+            {/* 锁外同心环 + 节点圆点：与背景点阵/连线同一母题，纯边框实现 */}
+            <View
+              style={{
+                position: 'absolute',
+                top: '50%',
+                left: '50%',
+                marginTop: -84,
+                marginLeft: -84,
+                width: 168,
+                height: 168,
+                borderRadius: '50%',
+                border: '1px solid rgba(110, 231, 183, 0.22)',
+              }}
+            />
+            <View
+              style={{
+                position: 'absolute',
+                top: '50%',
+                left: '50%',
+                marginTop: -60,
+                marginLeft: -60,
+                width: 120,
+                height: 120,
+                borderRadius: '50%',
+                border: '1px solid rgba(110, 231, 183, 0.38)',
+                backgroundColor: 'rgba(6, 24, 18, 0.45)',
+              }}
+            />
+            <View style={{ position: 'absolute', top: -84, left: '50%', marginLeft: -4, width: 8, height: 8, borderRadius: '50%', backgroundColor: 'rgba(45, 212, 191, 0.85)' }} />
+            <View style={{ position: 'absolute', bottom: -84, left: '50%', marginLeft: -3, width: 6, height: 6, borderRadius: '50%', backgroundColor: 'rgba(110, 231, 183, 0.6)' }} />
+            <View style={{ position: 'absolute', left: -84, top: '50%', marginTop: -3, width: 6, height: 6, borderRadius: '50%', backgroundColor: 'rgba(110, 231, 183, 0.6)' }} />
+            <View style={{ position: 'absolute', right: -84, top: '50%', marginTop: -4, width: 8, height: 8, borderRadius: '50%', backgroundColor: 'rgba(52, 211, 153, 0.75)' }} />
             {/* 黑底上的白锁：遮罩语义，两模式都成立，保留字面量 */}
-            <View className="i-lucide-lock w-16 h-16" style={{ color: '#ffffff' }} />
+            <View className="i-lucide-lock w-16 h-16" style={{ color: '#ffffff', position: 'relative' }} />
           </View>
         </View>
       )}

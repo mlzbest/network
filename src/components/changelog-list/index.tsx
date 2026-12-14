@@ -6,6 +6,7 @@ import {
   RELEASE_VERSION,
   buildChangelogList,
   formatVersionLabel,
+  isLegacyVersion,
   normalizeVersion,
   type ChangelogListItem,
 } from '@/lib/app-release';
@@ -104,8 +105,17 @@ export default function ChangelogList({
       </View>
 
       <View className="mt-3 space-y-3">
-        {list.map((entry) => (
-          <View key={entry.version} className="border-b border-border pb-3">
+        {list.map((entry, idx) => (
+          <View key={entry.version}>
+            {/* 旧纪元归档分隔：语义化版本之后、首条 V60~V75 旧记录之前 */}
+            {isLegacyVersion(entry.version) && (idx === 0 || !isLegacyVersion(list[idx - 1].version)) && (
+              <View className="flex flex-row items-center py-1">
+                <View className="flex-1 border-t border-border" />
+                <Text className="text-xs text-muted-foreground mx-2 leading-none">旧纪元记录（V60–V75）</Text>
+                <View className="flex-1 border-t border-border" />
+              </View>
+            )}
+          <View className="border-b border-border pb-3">
             <View className="flex flex-row items-center">
               <Text className="text-xs font-medium text-foreground leading-none">{formatVersionLabel(entry.version)}</Text>
               {current === normalizeVersion(entry.version) && (
@@ -137,12 +147,13 @@ export default function ChangelogList({
               </Text>
             )}
           </View>
+          </View>
         ))}
       </View>
 
       {expanded && (
         <Text className="text-xs text-muted-foreground mt-3 leading-relaxed">
-          以上按发布号从新到旧排列，每次发布都会列出；「当前版本」标记对应上方「关于」显示的版本。
+          以上按版本从新到旧排列；「当前版本」标记对应上方「关于」显示的版本，V60–V75 为旧纪元归档记录。
         </Text>
       )}
     </View>
