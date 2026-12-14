@@ -34,7 +34,7 @@ jobs:
           # would reject an in-repo `npm install`.
           mkdir -p /tmp/mp-ci && cd /tmp/mp-ci && npm init -y >/dev/null && npm install miniprogram-ci@2.1.31
           cd "$GITHUB_WORKSPACE"
-          NODE_PATH=/tmp/mp-ci/node_modules node scripts/mp-ci-upload.cjs
+          MP_CI_PATH=/tmp/mp-ci/node_modules/miniprogram-ci node scripts/mp-ci-upload.cjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
