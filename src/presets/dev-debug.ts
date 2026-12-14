@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import { logDbg, logErr } from '@/lib/logger';
 
 /**
  * 小程序调试工具
@@ -11,13 +12,13 @@ export function devDebug() {
     try {
       const accountInfo = Taro.getAccountInfoSync();
       const envVersion = accountInfo.miniProgram.envVersion;
-      console.log('[Debug] envVersion:', envVersion);
+      logDbg('[Debug] envVersion:', envVersion);
 
       if (envVersion !== 'release') {
         Taro.setEnableDebug({ enableDebug: true });
       }
     } catch (error) {
-      console.error('[Debug] 开启调试模式失败:', error);
+      logErr('[Debug] 开启调试模式失败:', error);
     }
   }
 }

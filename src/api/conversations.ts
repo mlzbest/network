@@ -3,7 +3,7 @@ import type { Database } from '@/supabase/types';
 import { useProfilesStore } from '@/store/profiles-store';
 import { buildThumbUrl } from '@/lib/thumb-url';
 import type { Profile } from './profiles';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn, logErr } from '../lib/logger';
 
 export type Conversation = Database['public']['Tables']['conversations']['Row'];
 export type ConversationInsert = Database['public']['Tables']['conversations']['Insert'];
@@ -23,7 +23,7 @@ async function fetchMyDeletedConvIds(currentUserId: string): Promise<Set<string>
     .select('conversation_id')
     .eq('user_id', currentUserId);
   if (error) {
-    console.error('[api] ⚠️ 查询本人已删除会话失败，本次不做会话隐藏过滤:', error.message);
+    logErr('[api] ⚠️ 查询本人已删除会话失败，本次不做会话隐藏过滤:', error.message);
     return new Set();
   }
   const set = new Set<string>(
@@ -60,7 +60,7 @@ export async function isConversationPurgedByBoth(
     _conversation_id: conversation.id,
   });
   if (error) {
-    console.error('[api] ⚠️ 查询会话双方删除状态失败:', error.message);
+    logErr('[api] ⚠️ 查询会话双方删除状态失败:', error.message);
     return false;
   }
   const purged = !!data;
@@ -147,7 +147,7 @@ export async function listConversations(currentUserId: string): Promise<Conversa
       summaryMap.set(s.conversation_id, s);
     }
   } else {
-    console.warn('[api] 会话统计RPC失败，降级为无未读统计:', summaryRes.error.message);
+    logWarn('[api] 会话统计RPC失败，降级为无未读统计:', summaryRes.error.message);
   }
 
   // 收集所有对方 user id
@@ -255,7 +255,7 @@ export async function getOrCreateConversation(
       .eq('conversation_id', found.id)
       .select('user_id');
     if (restoreErr) {
-      console.error('[api] ⚠️ 恢复会话（清除删除标记）失败:', restoreErr.message);
+      logErr('[api] ⚠️ 恢复会话（清除删除标记）失败:', restoreErr.message);
     } else {
       logDbg(
         `[api] ♻️ 复用旧会话并清除删除标记 ${clearedRows?.length ?? 0} 条（含对方残留标记），会话已重新激活:`,
@@ -406,7 +406,7 @@ export async function updateLastMessage(
     if (!data || data.length === 0) throw new Error('可能被 RLS 策略拦截');
     logDbg(`[conversations] ⏱️ last_message_at 已立即落库: ${conversationId} → ${nowIso}`);
   } catch (e) {
-    console.warn('[conversations] ⚠️ 立即更新 last_message_at 失败(摘要仍会重试):', e);
+    logWarn('[conversations] ⚠️ 立即更新 last_message_at 失败(摘要仍会重试):', e);
   }
 
   // ② 摘要尾沿合并：窗口内多次调用只保留最后一次内容，到点统一提交。
@@ -443,7 +443,7 @@ export function flushPendingLastMessage(): Promise<void> {
     entries.map(([conversationId, entry]) => {
       if (entry.timer) clearTimeout(entry.timer);
       return doUpdateLastMessage(conversationId, entry.message).catch((e) => {
-        console.warn(`[conversations] ⚠️ flush 会话摘要失败: ${conversationId}`, e);
+        logWarn(`[conversations] ⚠️ flush 会话摘要失败: ${conversationId}`, e);
       });
     }),
   ).then(() => {
@@ -523,11 +523,11 @@ export async function deleteConversation(
     // 步骤1: 取会话行，确认它存在且包含当前用户（否则后面的标记毫无意义）
     const conversation = await getConversation(conversationId);
     if (!conversation) {
-      console.warn('[api] ⚠️ 会话行不存在，可能已被双方彻底清理，无需再标记删除');
+      logWarn('[api] ⚠️ 会话行不存在，可能已被双方彻底清理，无需再标记删除');
       return { purged: true };
     }
     if (conversation.user1_id !== currentUserId && conversation.user2_id !== currentUserId) {
-      console.error('[api] ❌ 会话不包含当前用户，拒绝标记删除:', conversationId);
+      logErr('[api] ❌ 会话不包含当前用户，拒绝标记删除:', conversationId);
       throw new Error('删除失败：该会话不属于你');
     }
 
@@ -541,11 +541,11 @@ export async function deleteConversation(
       )
       .select('id');
     if (markErr) {
-      console.error('[api] 写入删除标记失败:', markErr);
+      logErr('[api] 写入删除标记失败:', markErr);
       throw new Error(`删除会话失败: ${markErr.message}`);
     }
     if (!markedRows || markedRows.length === 0) {
-      console.error('[api] ⚠️ 删除标记影响 0 行：大概率被 conversation_deletes 的 INSERT RLS 策略拦截');
+      logErr('[api] ⚠️ 删除标记影响 0 行：大概率被 conversation_deletes 的 INSERT RLS 策略拦截');
       throw new Error('删除会话失败：权限策略未放行（conversation_deletes 缺少 INSERT 策略）');
     }
     logDbg('[api] ✅ 删除标记已写入，本会话对本人隐藏');
@@ -561,7 +561,7 @@ export async function deleteConversation(
       _conversation_id: conversationId,
     });
     if (purgeErr) {
-      console.error('[api] 彻底清理会话失败:', purgeErr);
+      logErr('[api] 彻底清理会话失败:', purgeErr);
       throw new Error(`清理会话失败: ${purgeErr.message}`);
     }
     if (!purged) {
@@ -571,7 +571,7 @@ export async function deleteConversation(
     logDbg('[api] ✅ 双方都已删除，会话与全部消息已从数据库彻底清理');
     return { purged: true };
   } catch (error) {
-    console.error('[api] ❌ 删除会话异常:', error);
+    logErr('[api] ❌ 删除会话异常:', error);
     throw error;
   }
 }

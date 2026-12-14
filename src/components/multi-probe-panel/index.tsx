@@ -52,7 +52,7 @@ function extractNodes(result: DiagnoseResult): ProbeNode[] {
 function nodeDotColor(n: ProbeNode): string {
   // 语义 token（深色自动提亮）：消费者为 inline style，可直接吃 var()
   if (n.error) return 'var(--destructive, #dc2626)';
-  return n.ips.length > 0 ? 'var(--success, #16a34a)' : 'var(--warning, #d97706)';
+  return n.ips.length > 0 ? 'var(--success, #15803d)' : 'var(--warning, #b45309)';
 }
 
 /** 从 detail.thirdParty 中安全取出第三方拨测结果 */
@@ -98,10 +98,10 @@ export default function MultiProbePanel({ result }: Props) {
         <View className="space-y-3">
           {thirdParty.probes.map((p, idx) => {
             const loss = p.lostRate ?? 0;
-            const dot = p.pingTime === undefined ? 'var(--warning, #d97706)' : loss > 0 ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)';
+            const dot = p.pingTime === undefined ? 'var(--warning, #b45309)' : loss > 0 ? 'var(--destructive, #dc2626)' : 'var(--success, #15803d)';
             return (
               <View key={`${p.region}-${p.isp}-${idx}`} className="flex flex-row items-start">
-                <View className="flex flex-row items-center mr-3" style={{ minWidth: '150px' }}>
+                <View className="flex flex-row items-center mr-3" style={{ flex: '0 1 42%', minWidth: 0 }}>
                   <View className="w-2 h-2 rounded-full mr-2 mt-1" style={{ backgroundColor: dot }} />
                   <View className="flex flex-col">
                     <Text className="text-foreground text-xs font-medium">
@@ -132,10 +132,10 @@ export default function MultiProbePanel({ result }: Props) {
           {nodes.map((n) => (
             <View key={n.node} className="flex flex-row items-start">
               {/* 状态点 + 节点名 */}
-              <View className="flex flex-row items-center mr-3" style={{ minWidth: '150px' }}>
+              <View className="flex flex-row items-center mr-3" style={{ flex: '0 1 42%', minWidth: 0 }}>
                 <View className="w-2 h-2 rounded-full mr-2 mt-2" style={{ backgroundColor: nodeDotColor(n) }} />
                 <View className="flex flex-col">
-                  <Text className="text-foreground text-xs font-medium">{n.node}</Text>
+                  <Text className="text-foreground text-xs font-medium truncate">{n.node}</Text>
                   <Text className="text-muted-foreground text-xs">{n.region}</Text>
                 </View>
               </View>
@@ -178,15 +178,15 @@ export default function MultiProbePanel({ result }: Props) {
           <View className="mt-2">
             {/* 17CE 未生效提示：默认折叠为一行，点击展开完整原因 */}
             <View
-              className="flex flex-row items-center"
+              className="flex flex-row items-center py-3 -my-1 active:opacity-60"
               onClick={() => setCeExpanded((v) => !v)}
             >
-              <View className="i-mdi-information-outline w-4 h-4 text-muted-foreground mr-1" />
+              <View className="i-lucide-info w-4 h-4 text-muted-foreground mr-1" />
               <Text className="text-muted-foreground text-xs">
                 {ceExpanded ? '17CE 增强源未生效（点击收起）' : '17CE 增强源未生效（点击查看原因）'}
               </Text>
               <View
-                className={ceExpanded ? 'i-mdi-chevron-up w-4 h-4 text-muted-foreground ml-1' : 'i-mdi-chevron-down w-4 h-4 text-muted-foreground ml-1'}
+                className={ceExpanded ? 'i-lucide-chevron-up w-4 h-4 text-muted-foreground ml-1' : 'i-lucide-chevron-down w-4 h-4 text-muted-foreground ml-1'}
               />
             </View>
             {ceExpanded && (

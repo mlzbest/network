@@ -197,11 +197,18 @@ export default [
   {
     files: ['src/**/*.{js,jsx,ts,tsx}'],
     rules: {
+      // 日志统一走 src/lib/logger.ts（logDbg/logWarn/logErr），禁止裸 console
+      'no-console': 'error',
       'no-restricted-syntax': ['error', ...coreRestrictedSyntaxRules],
       'no-restricted-properties': [
         'error',
       ],
     },
+  },
+  {
+    // logger 本身是唯一允许直调 console 的出口
+    files: ['src/lib/logger.ts'],
+    rules: { 'no-console': 'off' },
   },
   {
     files: ['src/**/*.css'],

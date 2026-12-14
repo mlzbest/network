@@ -1,6 +1,6 @@
 import Taro from '@tarojs/taro';
 import type { PresenceState } from '@/api/profiles';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 在场状态「待补发队列」。
@@ -67,7 +67,7 @@ function writeWrapper(uid: string, items: QueueItem[]): void {
   try {
     Taro.setStorageSync(QUEUE_KEY, { uid, items });
   } catch (e) {
-    console.warn('[presence-queue] 队列写入本地失败(不影响使用):', e);
+    logWarn('[presence-queue] 队列写入本地失败(不影响使用):', e);
   }
 }
 
@@ -89,7 +89,7 @@ export function enqueuePresence(state: PresenceState, stamp: string): boolean {
   if (state !== 'offline' && state !== 'online') return false;
   const uid = readUid();
   if (!uid) {
-    console.warn('[presence-queue] ⏭ 无 last_uid 标记，跳过入队');
+    logWarn('[presence-queue] ⏭ 无 last_uid 标记，跳过入队');
     return false;
   }
   const wrapper = readWrapper();
@@ -148,7 +148,7 @@ export async function flushPresenceQueue(sender: (item: QueueItem) => Promise<bo
       try {
         ok = await sender(item);
       } catch (e) {
-        console.warn('[presence-queue] 补发异常，保留待下次:', item.state, e);
+        logWarn('[presence-queue] 补发异常，保留待下次:', item.state, e);
       }
       if (ok) {
         remaining = remaining.filter((r) => r !== item);

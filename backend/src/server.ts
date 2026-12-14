@@ -23,6 +23,18 @@ async function build(): Promise<FastifyInstance> {
 
   await app.register(cors, { origin: corsOrigins.includes('*') ? true : corsOrigins });
 
+  // 500 只回 internal_error + requestId（与 worker-app 同口径），
+  // 细节只进日志；4xx 校验错误保留原状态码与文案。
+  app.setErrorHandler((err, _req, reply) => {
+    const status = (err as any).statusCode ?? 500;
+    if (status >= 500) {
+      const requestId = crypto.randomUUID();
+      console.error(`[server] handler error requestId=${requestId}:`, err.message);
+      return reply.code(500).send({ error: 'internal_error', requestId });
+    }
+    return reply.code(status).send({ error: err.message });
+  });
+
   await app.register(authRouter);
   await app.register(dataRouter);
   await app.register(edgeRouter);

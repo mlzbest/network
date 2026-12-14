@@ -12,12 +12,13 @@ import { signToken } from './jwt.js';
 import { requireAuth, parseAuth } from './guard.js';
 import { clearAttemptsDb, hitRateLimit, isRateLimitedDb, recordAttemptDb } from './rate-limit-db.js';
 import { bumpTokenVersion, currentTokenVersion, revokeToken } from './token-version.js';
+import { registerAccountRoutes } from './account.js';
 
 interface ProfileRow {
   id: string;
   username: string | null;
   email: string | null;
-  password_hash: string;
+  password_hash: string | null;
 }
 
 const PLACEHOLDER_SUFFIX = '@meoo.local';
@@ -28,7 +29,9 @@ const DUMMY_PASSWORD_HASH =
 const USERNAME_RE = /^[A-Za-z0-9_\u4e00-\u9fa5]{2,20}$/;
 
 function publicUser(p: ProfileRow) {
-  return { id: p.id, email: p.email, username: p.username };
+  // has_password：只暴露布尔，不外泄哈希本身。微信建号账号初始为 false，
+  // 前端据此判定显示「设置密码」还是「修改密码」（换设备也不再误判）。
+  return { id: p.id, email: p.email, username: p.username, has_password: !!p.password_hash };
 }
 
 async function issueSession(p: ProfileRow, authTime?: number, tv?: number) {
@@ -271,7 +274,7 @@ export async function authRouter(app: FastifyInstance) {
     // bump token 版本：其他设备/泄露的旧 token 立即失效；
     // 当前设备用新版本重签 session 返回，前端适配器据此换 token 不被踢下线。
     const tv = await bumpTokenVersion(user.uid);
-    const issued = await issueSession(rows[0], user.auth_time ?? user.iat, tv);
+    const issued = await issueSession({ ...rows[0], password_hash: hash }, user.auth_time ?? user.iat, tv);
     return reply.send({ data: { user: { id: user.uid }, session: issued.session } });
   });
 
@@ -286,4 +289,6 @@ export async function authRouter(app: FastifyInstance) {
     }
     return { data: { ok: true } };
   });
+  // 账号注销 + 数据导出（account.ts，匿名化语义）
+  await registerAccountRoutes(app);
 }

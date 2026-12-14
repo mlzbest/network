@@ -195,7 +195,7 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
             {/* 发送失败标记：点击弹出「重新发送 / 删除」菜单 */}
             {isFailed && (
               <View
-                className="i-lucide-alert-circle w-4 h-4 text-destructive shrink-0"
+                className="w-11 h-11 -my-3 -ml-2 flex items-center justify-center shrink-0 active:opacity-60"
                 onClick={(e) => {
                   e.stopPropagation();
                   Taro.showActionSheet({
@@ -209,7 +209,9 @@ function ChatMessageRowInner(props: ChatMessageRowProps) {
                     },
                   });
                 }}
-              />
+              >
+                <View className="i-lucide-alert-circle w-4 h-4 text-destructive" />
+              </View>
             )}
             <Text className="text-muted-foreground text-xs">{timeText}</Text>
             {/* 消息状态标识(仅自己发送的消息显示；失败占位行不显示状态，由红色感叹号表达)

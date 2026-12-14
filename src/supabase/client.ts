@@ -20,6 +20,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { logWarn } from '@/lib/logger';
 import type { Database } from './types';
 import { selfhostClient } from './selfhost-client';
 
@@ -67,7 +68,7 @@ export const AUTH_BACKEND: 'legacy' | 'selfhost' = (() => {
   const raw = import.meta.env.VITE_AUTH_BACKEND as string | undefined;
   if (raw === 'selfhost') return 'selfhost';
   if (raw && raw !== 'legacy') {
-    console.warn(
+    logWarn(
       `[client] VITE_AUTH_BACKEND=${raw} 已不支持（cloud 分支已删除），回落 legacy。`,
     );
   }

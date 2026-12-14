@@ -10,7 +10,7 @@ import {
 } from './ownership.js';
 
 export interface Filter {
-  t: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'is' | 'like' | 'ilike' | 'in' | 'or' | 'filter';
+  t: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'is' | 'like' | 'ilike' | 'in' | 'or' | 'filter' | 'not';
   c?: string;
   v?: unknown;
   /** or 专用：逗号分隔的 col.op.val 解析后的子条件 */
@@ -29,9 +29,13 @@ export interface QuerySpec {
   op: Op;
   table: string;
   columns?: string;
-  values?: Record<string, unknown>;
+  values?: Record<string, unknown> | Array<Record<string, unknown>>;
   /** upsert 冲突目标列（逗号分隔），对齐 supabase-js onConflict */
   onConflict?: string;
+  /** 对齐 supabase-js select(cols, { count: 'exact', head })：同 WHERE 计数 */
+  count?: 'exact' | 'planned' | 'estimated';
+  /** head=true 只回 count、不回行（data=null），对齐 PostgREST HEAD 语义 */
+  head?: boolean;
   filters?: Filter[];
   order?: OrderSpec[];
   limit?: number;
@@ -113,6 +117,25 @@ function buildFilter(table: string, f: Filter, b: Builder): string {
     if (f.v === false || f.v === 'false') return `${col} IS FALSE`;
     return `${col} IS NULL`;
   }
+  if (f.t === 'not') {
+    // .not(col, op, val)：PostgREST not.is.null 等。is 走 IS NOT NULL/TRUE/FALSE，
+    // 其余操作符取反包 NOT(...)（NULL 行语义与 PostgREST 一致：比较结果为
+    // UNKNOWN 时不命中）。
+    const op = f.op ?? 'is';
+    if (op === 'is') {
+      if (f.v === true || f.v === 'true') return `${col} IS NOT TRUE`;
+      if (f.v === false || f.v === 'false') return `${col} IS NOT FALSE`;
+      return `${col} IS NOT NULL`;
+    }
+    if (op === 'in') {
+      const arr = Array.isArray(f.v) ? (f.v as unknown[]) : [];
+      if (arr.length === 0) return '1=1';
+      if (arr.length > 1000) throw new Error('in 过滤数组过长（上限 1000）');
+      const placeholders = arr.map((x) => b.next(x));
+      return `${col} NOT IN (${placeholders.join(', ')})`;
+    }
+    return `NOT (${buildSimple(col, op, f.v, b)})`;
+  }
   if (f.t === 'filter') {
     return buildSimple(col, f.op ?? 'eq', f.v, b);
   }
@@ -146,28 +169,63 @@ export function parseOr(raw: string): Filter {
 /**
  * 不允许经 /api/db 过滤/写入的敏感列（防预言机与任意列写）。
  * profiles 的 SELECT 对全体登录用户开放（联系人列表/对端资料需要），
- * 因此返回行也要剔除：口令/找回哈希对所有人（含本人）剔除；
- * email/openid/unionid/recovery_sent_at 仅本人行保留，他人行剔除。
+ * 因此返回行也要按关系剥离：
+ *  - 口令/找回哈希对所有人（含本人）剥离；
+ *  - email/openid/unionid/recovery_sent_at 仅本人行保留；
+ *  - 位置/在线类私有列（last_lat/last_lng/last_location_at/last_login_at/
+ *    last_logout_at/last_seen_boundary_at/last_active_at/presence_*）仅本人
+ *    与「与本人有会话的对方」保留——check place / 位置共享 / 在线状态的
+ *    既有功能对会话对方照常可用，陌生登录用户读不到（2.1.0 隐私收口）。
  * 后端 auth/edge 层读这些列走 pool.query 直连，不经过本引擎，不受影响。
  */
+const PRIVATE_PROFILE_COLUMNS = [
+  'last_lat', 'last_lng', 'last_location_at',
+  'last_login_at', 'last_logout_at', 'last_seen_boundary_at',
+  'last_active_at', 'presence_at', 'presence_state',
+];
+
 const SENSITIVE_COLUMNS: Record<string, string[]> = {
-  profiles: ['password_hash', 'recovery_token_hash', 'recovery_sent_at', 'email', 'openid', 'unionid'],
+  profiles: [
+    'password_hash', 'recovery_token_hash', 'recovery_sent_at',
+    'email', 'openid', 'unionid',
+    ...PRIVATE_PROFILE_COLUMNS,
+  ],
 };
 
 const ALWAYS_STRIP: Record<string, string[]> = {
   profiles: ['password_hash', 'recovery_token_hash'],
 };
 
-function stripSensitive(table: string, rows: any[], uid: string): any[] {
+/** 与本人有会话的对方 id 集合（位置/在线私有列的放行名单）。 */
+async function conversationPeerIds(uid: string): Promise<Set<string>> {
+  const { rows } = await query<{ peer_id: string }>(
+    `SELECT CASE WHEN user1_id = ? THEN user2_id ELSE user1_id END AS peer_id
+     FROM conversations WHERE user1_id = ? OR user2_id = ?`,
+    [uid, uid, uid],
+  );
+  return new Set(rows.map((r) => r.peer_id));
+}
+
+async function stripSensitive(table: string, rows: any[], uid: string): Promise<any[]> {
   const cols = SENSITIVE_COLUMNS[table];
   if (!cols || cols.length === 0) return rows;
   const always = ALWAYS_STRIP[table] ?? [];
+  // 只有结果里真有他人的私有列时才查会话关系，避免每次 profiles 查询多一跳。
+  const needsPeers = table === 'profiles' && rows.some(
+    (row) => row && row.id !== uid
+      && PRIVATE_PROFILE_COLUMNS.some((c) => c in row),
+  );
+  const peers = needsPeers ? await conversationPeerIds(uid) : new Set<string>();
   return rows.map((row) => {
     if (!row) return row;
     const copy = { ...row };
     for (const c of always) delete copy[c];
     if (copy.id !== uid) {
-      for (const c of cols) delete copy[c];
+      const isPeer = peers.has(copy.id);
+      for (const c of cols) {
+        if (isPeer && PRIVATE_PROFILE_COLUMNS.includes(c)) continue;
+        delete copy[c];
+      }
     }
     return copy;
   });
@@ -200,12 +258,31 @@ const UPSERT_ALLOWED_TABLES = new Set([
 ]);
 
 /**
- * 执行一次查询。返回 { data, error }，形状对齐 supabase-js。
+ * 数组 insert/upsert（多行）放行范围：只限「本人标记 / 本人数据」类表。
+ * 业务实际用法是清空聊天记录批量写 message_deletes（messages.ts
+ * deleteAllMessages）；messages/conversations/profiles 的多行写没有业务
+ * 需求，放行只会放大批量冒充/刷写的面，故单行路径保持原样、数组路径收口。
+ * 行数上限 500；执行时按 D1 绑定参数上限（100）分片，逐片 INSERT。
  */
-export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: any; error: any }> {
+const ARRAY_INSERT_ALLOWED_TABLES = new Set([
+  'conversation_deletes',
+  'message_deletes',
+  'message_visibility',
+  'login_events',
+  'user_location_history',
+  'user_we_run_steps',
+]);
+const ARRAY_INSERT_MAX_ROWS = 500;
+
+/**
+ * 执行一次查询。返回 { data, error, count }，形状对齐 supabase-js。
+ * count 仅在 spec.count='exact'（select 同 WHERE 计数 / 写操作受影响行数）
+ * 时为数字，其余为 null；head=true 时 data=null、只回 count。
+ */
+export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: any; error: any; count: number | null }> {
   const { op, table } = spec;
   if (!isKnownTable(table)) {
-    return { data: null, error: { message: `未知表: ${table}` } };
+    return { data: null, error: { message: `未知表: ${table}` }, count: null };
   }
 
   // 列名校验（select 列、values 列）
@@ -213,7 +290,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
     for (const c of spec.columns.split(',')) {
       const col = c.trim();
       if (!isKnownColumn(table, col)) {
-        return { data: null, error: { message: `未知列: ${table}.${col}` } };
+        return { data: null, error: { message: `未知列: ${table}.${col}` }, count: null };
       }
     }
   }
@@ -227,18 +304,33 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       // 过滤参数之前占用 ?，否则 ? 会被第一个 filter 值抢占（越权）或空缺（报错）。
       if (ownership) for (const p of ownership.params) b.next(p);
       const cols = spec.columns && spec.columns.trim() !== '*' ? spec.columns : '*';
-      let sql = `SELECT ${cols} FROM ${table}`;
       const where: string[] = [];
       if (ownership) where.push(ownership.sql);
       for (const f of spec.filters ?? []) {
         where.push(buildFilter(table, f, b));
       }
-      if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
+      const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
       for (const o of spec.order ?? []) {
         if (!isKnownColumn(table, o.c) || (SENSITIVE_COLUMNS[table] ?? []).includes(o.c)) {
-          return { data: null, error: { message: `未知排序列: ${table}.${o.c}` } };
+          return { data: null, error: { message: `未知排序列: ${table}.${o.c}` }, count: null };
         }
       }
+      // count:'exact'：同 WHERE 计数（不受 limit/offset 影响），
+      // check stats / backfillLocationHistory 靠它判存量，此前适配层
+      // 忽略 count/head 导致 selfhost 下恒 0 / 误判补录。
+      let count: number | null = null;
+      if (spec.count === 'exact') {
+        const cres = await query<{ n: number | string }>(
+          `SELECT COUNT(*) AS n FROM ${table}${whereSql}`,
+          b.values,
+        );
+        count = Number(cres.rows[0]?.n ?? 0);
+      }
+      if (spec.head) {
+        // head 只回 count 不回行；未要求 count 时按 PostgREST 语义 count=null
+        return { data: null, error: null, count };
+      }
+      let sql = `SELECT ${cols} FROM ${table}${whereSql}`;
       if (spec.order?.length) {
         sql +=
           ' ORDER BY ' +
@@ -254,7 +346,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       sql += ` LIMIT ${typeof spec.limit === 'number' ? Math.min(1000, Math.max(0, Math.floor(spec.limit))) : 1000}`;
       if (typeof spec.offset === 'number') sql += ` OFFSET ${Math.min(100000, Math.max(0, Math.floor(spec.offset)))}`;
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
+      return finalizeSelect(await stripSensitive(table, res.rows, uid), spec, count);
     }
 
     if (op === 'insert' || op === 'upsert') {
@@ -262,31 +354,62 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       // 若放行，冲突更新可改写他人行（enforceInsertOwner 只绑新行所有者，
       // 挡不住 ON CONFLICT 命中既有行后的 UPDATE 部分）。
       if (op === 'upsert' && !UPSERT_ALLOWED_TABLES.has(table)) {
-        return { data: null, error: { message: `不允许客户端 upsert: ${table}` } };
+        return { data: null, error: { message: `不允许客户端 upsert: ${table}` }, count: null };
       }
-      const values = await enforceInsertOwner(table, spec.values ?? {}, uid);
-      for (const c of Object.keys(values)) {
-        if ((SENSITIVE_COLUMNS[table] ?? []).includes(c)) {
-          return { data: null, error: { message: `不允许写入敏感列: ${table}.${c}` } };
+      const isArray = Array.isArray(spec.values);
+      const rawRows: Array<Record<string, unknown>> = isArray
+        ? (spec.values as Array<Record<string, unknown>>)
+        : [(spec.values ?? {}) as Record<string, unknown>];
+      if (isArray) {
+        // 数组多行写收口（见 ARRAY_INSERT_ALLOWED_TABLES 注释）；
+        // 此前数组被当对象展开，键变成 "0"/"1" 抛 UNKNOWN_COLUMN，
+        // 清空聊天记录（message_deletes 数组 insert）在 selfhost 必失败。
+        if (!ARRAY_INSERT_ALLOWED_TABLES.has(table)) {
+          return { data: null, error: { message: `不允许客户端数组 ${op}: ${table}` }, count: null };
+        }
+        if (rawRows.length === 0) return { data: null, error: null, count: spec.count === 'exact' ? 0 : null };
+        if (rawRows.length > ARRAY_INSERT_MAX_ROWS) {
+          return { data: null, error: { message: `数组 ${op} 行数超上限（${ARRAY_INSERT_MAX_ROWS}）` }, count: null };
         }
       }
-      const cols = Object.keys(values);
-      if (cols.length === 0) {
-        return { data: null, error: { message: 'insert 至少需要一个字段' } };
+      // 逐行强制所有者绑定 + 列校验（任一行非法整批拒绝，不落半批）
+      const rows: Array<Record<string, unknown>> = [];
+      for (const raw of rawRows) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          return { data: null, error: { message: `${op} 行必须是对象` }, count: null };
+        }
+        const values = await enforceInsertOwner(table, raw, uid);
+        for (const c of Object.keys(values)) {
+          if ((SENSITIVE_COLUMNS[table] ?? []).includes(c)) {
+            return { data: null, error: { message: `不允许写入敏感列: ${table}.${c}` }, count: null };
+          }
+        }
+        rows.push(values);
       }
-      const placeholders = cols.map((c) => b.next((values as any)[c]));
-      let sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
+      const cols = Object.keys(rows[0]);
+      if (cols.length === 0) {
+        return { data: null, error: { message: 'insert 至少需要一个字段' }, count: null };
+      }
+      // 多行要求列集一致：缺列显式写 NULL 会绕过 DB 默认值/触发 NOT NULL，
+      // 不如整批拒绝让调用方对齐形状（业务数组行本就同形）。
+      const colKey = [...cols].sort().join(',');
+      for (const row of rows) {
+        if ([...Object.keys(row)].sort().join(',') !== colKey) {
+          return { data: null, error: { message: `数组 ${op} 各行字段必须一致` }, count: null };
+        }
+      }
+      let conflictSuffix = '';
       if (op === 'upsert') {
         const conflictCols = (spec.onConflict ?? '')
           .split(',')
           .map((c) => c.trim())
           .filter(Boolean);
         if (conflictCols.length === 0) {
-          return { data: null, error: { message: 'upsert 必须指定 onConflict 列' } };
+          return { data: null, error: { message: 'upsert 必须指定 onConflict 列' }, count: null };
         }
         for (const c of conflictCols) {
           if (!isKnownColumn(table, c) || !cols.includes(c)) {
-            return { data: null, error: { message: `upsert onConflict 列不合法: ${table}.${c}` } };
+            return { data: null, error: { message: `upsert onConflict 列不合法: ${table}.${c}` }, count: null };
           }
         }
         // 冲突时更新非冲突列；无可更新列（如删除标记只有冲突列本身）时
@@ -296,24 +419,42 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
         const sets = updateCols.length
           ? updateCols.map((c) => `${c} = EXCLUDED.${c}`)
           : [`${conflictCols[0]} = EXCLUDED.${conflictCols[0]}`];
-        sql += ` ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${sets.join(', ')}`;
+        conflictSuffix = ` ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${sets.join(', ')}`;
       }
-      sql += ' RETURNING *';
-      const res = await query(sql, b.values);
+      // 分片执行：D1 单语句绑定参数上限 100，按列数切批（每批参数 ≤90）。
+      // 片间非原子：中途唯一冲突会留下已落片，调用方按「已存在过滤后重试」
+      // 的既有幂等模式可收敛（deleteAllMessages 即如此）。
+      const rowsPerChunk = Math.max(1, Math.floor(90 / cols.length));
+      const inserted: any[] = [];
+      for (let i = 0; i < rows.length; i += rowsPerChunk) {
+        const chunk = rows.slice(i, i + rowsPerChunk);
+        const params: unknown[] = [];
+        const tuples = chunk.map((row) => {
+          const ph = cols.map((c) => { params.push(row[c]); return '?'; });
+          return `(${ph.join(', ')})`;
+        });
+        const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES ${tuples.join(', ')}${conflictSuffix} RETURNING *`;
+        const res = await query(sql, params);
+        inserted.push(...res.rows);
+      }
       // insert/upsert 同样要支持 .select(...).single()：PostgREST 语义下返回写入行本身
-      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
+      return finalizeSelect(
+        await stripSensitive(table, inserted, uid),
+        spec,
+        spec.count === 'exact' ? inserted.length : null,
+      );
     }
 
     if (op === 'update') {
-      const values = spec.values ?? {};
+      const values = (Array.isArray(spec.values) ? {} : spec.values ?? {}) as Record<string, unknown>;
       const setCols = Object.keys(values);
       if (setCols.length === 0) {
-        return { data: null, error: { message: 'update 至少需要一个字段' } };
+        return { data: null, error: { message: 'update 至少需要一个字段' }, count: null };
       }
       const writable = UPDATE_WRITABLE[table];
       for (const c of setCols) {
         if (!writable || !writable.has(c)) {
-          return { data: null, error: { message: `不允许更新的列: ${table}.${c}` } };
+          return { data: null, error: { message: `不允许更新的列: ${table}.${c}` }, count: null };
         }
       }
       // messages 角色语义：撤回仅发送者（未读+窗口内），已读/送达仅接收者。
@@ -321,7 +462,7 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       let messageKind: 'revoke' | 'receipt' | null = null;
       if (table === 'messages') {
         const cls = classifyMessageUpdate(values);
-        if ('error' in cls) return { data: null, error: { message: cls.error } };
+        if ('error' in cls) return { data: null, error: { message: cls.error }, count: null };
         messageKind = cls.kind;
       }
       // 会话摘要长度封顶，防参与者把 last_message 写成超大文本拖慢列表
@@ -355,14 +496,14 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       sql += ` RETURNING ${returningCols(spec)}`;
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
+      return finalizeSelect(await stripSensitive(table, res.rows, uid), spec, spec.count === 'exact' ? res.rows.length : null);
     }
 
     if (op === 'delete') {
       // 客户端硬删白名单：messages/conversations/profiles 不许硬删
       // （软删标记 + purge 双删清理才是既定语义，参与者不能单方抹历史）
       if (!DELETE_ALLOWED_TABLES.has(table)) {
-        return { data: null, error: { message: `不允许客户端删除: ${table}（请走软删标记）` } };
+        return { data: null, error: { message: `不允许客户端删除: ${table}（请走软删标记）` }, count: null };
       }
       // 同 select：先占用 ? 供 ownership 谓词使用
       if (ownership) for (const p of ownership.params) b.next(p);
@@ -373,12 +514,23 @@ export async function runQuery(spec: QuerySpec, uid: string): Promise<{ data: an
       if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
       sql += ` RETURNING ${returningCols(spec)}`;
       const res = await query(sql, b.values);
-      return finalizeSelect(stripSensitive(table, res.rows, uid), spec);
+      return finalizeSelect(await stripSensitive(table, res.rows, uid), spec, spec.count === 'exact' ? res.rows.length : null);
     }
 
-    return { data: null, error: { message: `不支持的操作: ${op}` } };
+    return { data: null, error: { message: `不支持的操作: ${op}` }, count: null };
   } catch (e: any) {
-    return { data: null, error: { message: e?.message ?? String(e) } };
+    // 唯一冲突统一映射 PostgREST/PG 的 23505：前端 hideMessage* 靠
+    // error.code==='23505' 做幂等（已隐藏视为成功），D1/SQLite 原始
+    // 错误只有 "UNIQUE constraint failed: ..." 文案、没有 code，
+    // 此前 selfhost 下重复隐藏必抛错。PG 通道 e.code 本就是 23505。
+    const message = e?.message ?? String(e);
+    const isUnique = e?.code === '23505'
+      || /UNIQUE constraint failed|duplicate key value/i.test(message);
+    return {
+      data: null,
+      error: isUnique ? { message, code: '23505' } : { message },
+      count: null,
+    };
   }
 }
 
@@ -390,16 +542,17 @@ function returningCols(spec: QuerySpec): string {
 function finalizeSelect(
   rows: any[],
   spec: QuerySpec,
-): { data: any; error: any } {
+  count: number | null = null,
+): { data: any; error: any; count: number | null } {
   if (spec.single || spec.maybeSingle) {
     if (rows.length > 1) {
-      return { data: null, error: { message: '结果多于 1 行（single/maybeSingle 要求唯一）' } };
+      return { data: null, error: { message: '结果多于 1 行（single/maybeSingle 要求唯一）' }, count };
     }
     if (rows.length === 0) {
-      if (spec.single) return { data: null, error: { message: '没有找到结果', code: 'PGRST116' } };
-      return { data: null, error: null };
+      if (spec.single) return { data: null, error: { message: '没有找到结果', code: 'PGRST116' }, count };
+      return { data: null, error: null, count };
     }
-    return { data: rows[0], error: null };
+    return { data: rows[0], error: null, count };
   }
-  return { data: rows, error: null };
+  return { data: rows, error: null, count };
 }

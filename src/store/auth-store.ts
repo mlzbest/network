@@ -6,7 +6,7 @@ import { clearProfileCache, loadProfileCache } from '@/lib/profile-cache';
 import { clearLastLocation } from '@/lib/location-message';
 import { clearChatsTabBadge } from '@/lib/tabbar-badge';
 import { clearSignedMediaCache } from '@/lib/signed-media';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn } from '../lib/logger';
 
 /** 上次登录的用户 id：auth 回调就绪前先用它同步恢复 user，
  * 让依赖 user 的渲染链路（聊天页资料解析等）不被 getSession 网络往返挡住 */
@@ -104,7 +104,7 @@ try {
     logDbg(`[auth-store] 🔓 auth 就绪 loaded=true，user=${user ? user.id : 'null'}（会话/资料请求恢复发送）`);
   });
 } catch (e) {
-  console.warn('[auth-store] supabase 未就绪，鉴权链路未启用：', e);
+  logWarn('[auth-store] supabase 未就绪，鉴权链路未启用：', e);
 }
 
 // 登出（user 从有到无）时清空资料本地缓存与上次用户标记，避免换账号串号

@@ -161,25 +161,6 @@ function toResponse(res: InjectResponse, method: string): Response {
   return new Response(body, { status: res.statusCode, headers });
 }
 
-/** scrypt 基准：Workers Free 每次调用只有 10ms CPU，密码哈希必须先量化。 */
-async function bench(): Promise<Response> {
-  // @ts-ignore —— 同上，后端产物运行时解析。
-  const { hashPassword, verifyPassword } = await import('../../../backend/dist/auth/password.js');
-  const t0 = performance.now();
-  const stored = await hashPassword('bench-password-123');
-  const t1 = performance.now();
-  const ok = await verifyPassword('bench-password-123', stored);
-  const t2 = performance.now();
-  return Response.json({
-    runtime: 'cloudflare-workers',
-    hashMs: Math.round((t1 - t0) * 100) / 100,
-    verifyMs: Math.round((t2 - t1) * 100) / 100,
-    totalMs: Math.round((t2 - t0) * 100) / 100,
-    verified: ok,
-    note: 'Workers Free CPU 上限 10ms/请求（网络等待不计入）；此处为 wall time，含原生 crypto 执行',
-  });
-}
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -188,9 +169,17 @@ export default {
     if (url.pathname === '/__worker/health') {
       return Response.json({ ok: true, worker: 'detect-network-worker', ts: Date.now() });
     }
-    if (url.pathname === '/__worker/bench') return bench();
+    // /__worker/bench 已删除（2.1.0）：公开 scrypt 基准端点等于免费 CPU 放大器。
 
     const method = request.method.toUpperCase();
+    // body 上限 12MiB（与 Node Fastify bodyLimit / 存储上传上限对齐）：
+    // 先看 Content-Length 快速拒绝，chunked 无长度时读完再判，
+    // 避免超大 body 全量进内存后才在业务层被拒。
+    const MAX_BODY_BYTES = 12 * 1024 * 1024;
+    const declared = Number(request.headers.get('content-length') || 0);
+    if (declared > MAX_BODY_BYTES) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413 });
+    }
     try {
       const app = await getApp(env);
       const headers: Record<string, string> = {};
@@ -201,6 +190,9 @@ export default {
       let payload: Uint8Array | undefined;
       if (method !== 'GET' && method !== 'HEAD') {
         payload = new Uint8Array(await request.arrayBuffer());
+        if (payload.byteLength > MAX_BODY_BYTES) {
+          return Response.json({ error: 'payload_too_large' }, { status: 413 });
+        }
       }
 
       const res = await app.inject({
@@ -211,12 +203,12 @@ export default {
       });
       return toResponse(res, method);
     } catch (err) {
+      // 500 只回 internal_error + requestId，细节只进日志（可能含
+      // SQL/连接串/上游响应，绝不回给客户端）。
+      const requestId = crypto.randomUUID();
       const message = err instanceof Error ? err.message : String(err);
-      console.error('[worker] request failed:', message);
-      return Response.json(
-        { error: 'internal_error', message: message.slice(0, 300) },
-        { status: 500 },
-      );
+      console.error(`[worker] request failed requestId=${requestId}:`, message);
+      return Response.json({ error: 'internal_error', requestId }, { status: 500 });
     }
   },
 } satisfies ExportedHandler<Env>;

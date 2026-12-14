@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 系统信息兼容层：替代已废弃的 Taro.getSystemInfoSync()。
@@ -45,7 +45,7 @@ function callCompat(newApi: string, oldKeys?: (keyof AnyObj)[]): AnyObj {
       }
       return r;
     } catch (e) {
-      console.warn(`[system-info] ${newApi} 调用失败，回退 getSystemInfoSync:`, e);
+      logWarn(`[system-info] ${newApi} 调用失败，回退 getSystemInfoSync:`, e);
     }
   }
   // H5 或低版本基础库：回退旧 API（可按需只取指定字段）
@@ -56,7 +56,7 @@ function callCompat(newApi: string, oldKeys?: (keyof AnyObj)[]): AnyObj {
     for (const k of oldKeys) picked[k] = all[k];
     return picked;
   } catch (e) {
-    console.warn('[system-info] getSystemInfoSync 兜底也失败:', e);
+    logWarn('[system-info] getSystemInfoSync 兜底也失败:', e);
     return {};
   }
 }

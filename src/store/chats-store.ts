@@ -8,7 +8,7 @@ import { buildThumbUrl } from '@/lib/thumb-url';
 
 import { useProfilesStore } from './profiles-store';
 import { useAuthStore } from './auth-store';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn, logErr } from '../lib/logger';
 
 // 会话列表本地缓存 key（按用户隔离，防串号）
 const CONV_CACHE_KEY = (uid: string) => `chat_conv_cache_${uid}`;
@@ -147,12 +147,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
           try {
             Taro.setStorageSync(CONV_CACHE_KEY(user.id), filled);
           } catch (e) {
-            console.warn('[chats-store] 回写自愈后的会话缓存失败:', e);
+            logWarn('[chats-store] 回写自愈后的会话缓存失败:', e);
           }
         }
       }
     } catch (e) {
-      console.warn('[chats-store] 读取会话缓存失败:', e);
+      logWarn('[chats-store] 读取会话缓存失败:', e);
     }
   },
 
@@ -197,11 +197,11 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
           try {
             Taro.setStorageSync(CONV_CACHE_KEY(user.id), conversations);
           } catch (e) {
-            console.warn('[chats-store] 写入会话缓存失败:', e);
+            logWarn('[chats-store] 写入会话缓存失败:', e);
           }
         }
       } catch (e) {
-        console.error('[chats-store] 查询会话失败:', e);
+        logErr('[chats-store] 查询会话失败:', e);
         // 仅在「屏幕上完全没有可展示的会话」时才置错误态：若已有本地快照/旧列表在屏，
         // 刷新失败不该用全屏错误盖掉用户已能看到的内容（静默保留旧列表）。
         if (get().conversations.length === 0) set({ loadError: true });
@@ -226,7 +226,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       useProfilesStore.getState().upsert(profiles);
       set({ profiles });
     } catch (e) {
-      console.error('[chats-store] 查询用户资料失败:', e);
+      logErr('[chats-store] 查询用户资料失败:', e);
     }
   },
 
@@ -253,7 +253,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       Taro.removeStorageSync(`chat_msg_cache_${user.id}_${conversationId}`);
       logDbg('[chats-store] 🧹 已清除本人该会话的消息快照缓存:', conversationId);
     } catch (e) {
-      console.warn('[chats-store] 清除会话消息缓存失败:', e);
+      logWarn('[chats-store] 清除会话消息缓存失败:', e);
     }
 
     // 乐观移除内存行并同步写回快照缓存：否则列表页 useDidShow 的 restoreFromCache
@@ -263,7 +263,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     try {
       Taro.setStorageSync(CONV_CACHE_KEY(user.id), remained);
     } catch (e) {
-      console.warn('[chats-store] 写入会话缓存失败:', e);
+      logWarn('[chats-store] 写入会话缓存失败:', e);
     }
     logDbg(
       `[chats-store] ✅ 会话已从本人列表移除（${purged ? '双方都已删除，数据库已彻底清理' : '仅单方删除，对方仍保留该会话'}），重新拉取列表`,

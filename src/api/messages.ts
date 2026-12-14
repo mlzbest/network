@@ -1,6 +1,6 @@
 import { supabase } from '@/supabase/client';
 import type { Database } from '@/supabase/types';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn, logErr } from '../lib/logger';
 
 export type Message = Database['public']['Tables']['messages']['Row'];
 export type MessageInsert = Database['public']['Tables']['messages']['Insert'];
@@ -32,7 +32,7 @@ export type MessageType = 'text' | 'image' | 'voice' | 'emoji' | 'file' | 'locat
 const MESSAGE_TYPES: readonly MessageType[] = ['text', 'image', 'voice', 'emoji', 'file', 'location'];
 export function assertMessageType(t: string): MessageType {
   if (!MESSAGE_TYPES.includes(t as MessageType)) {
-    console.error(`[api] ❌ 非法 content_type: "${t}"，允许值 ${MESSAGE_TYPES.join('/')}`);
+    logErr(`[api] ❌ 非法 content_type: "${t}"，允许值 ${MESSAGE_TYPES.join('/')}`);
     throw new Error(`非法的消息类型: ${t}`);
   }
   return t as MessageType;
@@ -93,7 +93,7 @@ export async function listMessages(
     if (msgRes.error) throw new Error(`查询消息失败: ${msgRes.error.message}`);
     if (delRes.error) throw new Error(`查询删除记录失败: ${delRes.error.message}`);
     // 隐藏查询失败不阻断：最多让暗号消息多显示一次，不能让整个列表加载失败
-    if (hidRes.error) console.warn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidRes.error.message);
+    if (hidRes.error) logWarn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidRes.error.message);
     const data = msgRes.data ?? [];
     if (data.length === 0) return [];
 
@@ -104,9 +104,9 @@ export async function listMessages(
     return visible;
   } catch (e: any) {
     // H5预览环境网络隔离降级处理
-    console.error('[api] 查询消息失败:', e.message);
+    logErr('[api] 查询消息失败:', e.message);
     if (e.message?.includes('Failed to fetch') || e.message?.includes('502')) {
-      console.warn('[api] H5环境网络不可用,返回空数组');
+      logWarn('[api] H5环境网络不可用,返回空数组');
       return [];
     }
     throw e;
@@ -149,7 +149,7 @@ export async function listPeerMessagesSinceAll(
       .in('message_id', ids),
   ]);
   if (deleted.error) throw new Error(`查询删除记录失败: ${deleted.error.message}`);
-  if (hidden.error) console.warn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidden.error.message);
+  if (hidden.error) logWarn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidden.error.message);
   const deletedSet = new Set((deleted.data ?? []).map((d) => d.message_id));
   const hiddenSet = new Set((hidden.data ?? []).map((d) => d.message_id));
   const visible = data.filter((m) => !deletedSet.has(m.id) && !hiddenSet.has(m.id));
@@ -191,13 +191,13 @@ export async function listRecentMessagesBySender(
       supabase.from('message_visibility').select('message_id').eq('user_id', currentUserId).in('message_id', ids),
     ]);
     // 删除/隐藏查询失败不阻断：最多多显示几条，不能让整个命令失败
-    if (deleted.error) console.warn('[api] ⚠️ 命令通道查询删除记录失败，本次不过滤:', deleted.error.message);
-    if (hidden.error) console.warn('[api] ⚠️ 命令通道查询隐藏记录失败，本次不过滤:', hidden.error.message);
+    if (deleted.error) logWarn('[api] ⚠️ 命令通道查询删除记录失败，本次不过滤:', deleted.error.message);
+    if (hidden.error) logWarn('[api] ⚠️ 命令通道查询隐藏记录失败，本次不过滤:', hidden.error.message);
     const deletedSet = new Set((deleted.data ?? []).map((d) => d.message_id));
     const hiddenSet = new Set((hidden.data ?? []).map((d) => d.message_id));
     return rows.filter((m) => !deletedSet.has(m.id) && !hiddenSet.has(m.id));
   } catch (e: any) {
-    console.warn('[api] 命令通道查询用户消息失败:', e?.message || e);
+    logWarn('[api] 命令通道查询用户消息失败:', e?.message || e);
     return [];
   }
 }
@@ -238,7 +238,7 @@ export async function listPeerMessagesSince(
       .in('message_id', ids),
   ]);
   if (deleted.error) throw new Error(`查询删除记录失败: ${deleted.error.message}`);
-  if (hidden.error) console.warn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidden.error.message);
+  if (hidden.error) logWarn('[api] ⚠️ 查询隐藏消息失败，本次不过滤:', hidden.error.message);
   const deletedSet = new Set((deleted.data ?? []).map((d) => d.message_id));
   const hiddenSet = new Set((hidden.data ?? []).map((d) => d.message_id));
   const peerVisible = data.filter((m) => !deletedSet.has(m.id) && !hiddenSet.has(m.id));
@@ -321,7 +321,7 @@ export async function listHiddenMessageIds(
     if (error) throw new Error(error.message);
     return new Set((data ?? []).map((d) => d.message_id));
   } catch (e: any) {
-    console.warn('[api] ⚠️ 查询隐藏消息失败，本次不过滤（不影响消息加载）:', e?.message || e);
+    logWarn('[api] ⚠️ 查询隐藏消息失败，本次不过滤（不影响消息加载）:', e?.message || e);
     return new Set<string>();
   }
 }
@@ -500,15 +500,15 @@ export async function getLastLocationMessageBySender(
       supabase.from('message_deletes').select('message_id').eq('user_id', currentUserId).in('message_id', ids),
       supabase.from('message_visibility').select('message_id').eq('user_id', currentUserId).in('message_id', ids),
     ]);
-    if (deleted.error) console.warn('[api] ⚠️ 位置查询：删除记录查询失败，本次不过滤:', deleted.error.message);
-    if (hidden.error) console.warn('[api] ⚠️ 位置查询：隐藏记录查询失败，本次不过滤:', hidden.error.message);
+    if (deleted.error) logWarn('[api] ⚠️ 位置查询：删除记录查询失败，本次不过滤:', deleted.error.message);
+    if (hidden.error) logWarn('[api] ⚠️ 位置查询：隐藏记录查询失败，本次不过滤:', hidden.error.message);
     const deletedSet = new Set((deleted.data ?? []).map((d) => d.message_id));
     const hiddenSet = new Set((hidden.data ?? []).map((d) => d.message_id));
     const hit = rows.find((m) => !deletedSet.has(m.id) && !hiddenSet.has(m.id));
     if (!hit) return null;
     return { content: hit.content, createdAt: hit.created_at };
   } catch (e: any) {
-    console.warn('[api] 命令通道查询位置消息失败:', e?.message || e);
+    logWarn('[api] 命令通道查询位置消息失败:', e?.message || e);
     return null;
   }
 }
@@ -658,7 +658,7 @@ export async function sendMessage(
 
   let { data, error } = await doInsert();
   if (error && isNetworkFailure(error)) {
-    console.warn(
+    logWarn(
       `[api] 🌐 发送遇网络层失败(${String(error?.message ?? error)})，${SEND_RETRY_DELAY_MS}ms 后自动重试一次 conversationId=${conversationId}`,
     );
     await new Promise((r) => setTimeout(r, SEND_RETRY_DELAY_MS));
@@ -668,7 +668,7 @@ export async function sendMessage(
     if (error && isNetworkFailure(error)) {
       // 重试仍断网：换成友好文案抛出，页面 catch 靠「已被删除」判定不误触会话失效流程，
       // store 照常保留乐观占位标红供手动重发
-      console.error('[api] ⚠️ 自动重试仍失败（网络瞬断未恢复）:', String(error?.message ?? error));
+      logErr('[api] ⚠️ 自动重试仍失败（网络瞬断未恢复）:', String(error?.message ?? error));
       throw new Error('网络连接不稳定，已自动重试仍未成功，稍后可点击消息旁的 ! 重发');
     }
     if (!error) logDbg('[api] ✅ 网络瞬断自动重试成功');
@@ -676,9 +676,9 @@ export async function sendMessage(
 
   if (error) {
     const errMsg = String(error.message ?? error);
-    console.error('[api] 发送消息失败(服务端错误):', error.code, errMsg);
+    logErr('[api] 发送消息失败(服务端错误):', error.code, errMsg);
     if (error.code === '42501' || errMsg.includes('row-level security')) {
-      console.warn(`[api] 🚫 发送被 messages 的 INSERT RLS 拒绝，conversationId=${conversationId} —— 双向软删语义下仅有一种可能：会话行已被彻底清理（双方都删过），单方删除不会走到这里`);
+      logWarn(`[api] 🚫 发送被 messages 的 INSERT RLS 拒绝，conversationId=${conversationId} —— 双向软删语义下仅有一种可能：会话行已被彻底清理（双方都删过），单方删除不会走到这里`);
       throw new Error('该会话已被删除，无法继续发送');
     }
     throw new Error(`发送消息失败: ${errMsg}`);

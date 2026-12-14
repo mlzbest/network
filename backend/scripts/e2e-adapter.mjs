@@ -195,6 +195,84 @@ section('适配器 storage');
   check('getPublicUrl → 拼出可访问路径', typeof data?.publicUrl === 'string' && data.publicUrl.includes('/api/storage/public/'), data);
 }
 
+// ── 2.1.0 适配层语义：count/head、not、数组 insert、23505、channel.send、getSession 缓存 ──
+section('适配器 count/head + not + 数组 insert + 23505');
+{
+  const head = await sb.from('messages').select('id', { count: 'exact', head: true }).eq('conversation_id', convId);
+  check('select count exact head → data=null、count>=1',
+    head.data === null && typeof head.count === 'number' && head.count >= 1 && !head.error, head);
+  const notRevoked = await sb.from('messages').select('id,revoked_at').eq('conversation_id', convId).not('revoked_at', 'is', null);
+  check('.not(revoked_at,is,null) → 无错误且只回已撤回',
+    !notRevoked.error && (notRevoked.data ?? []).every((m) => m.revoked_at), notRevoked);
+  const msgs = await sb.from('messages').select('id').eq('conversation_id', convId).limit(2);
+  const ids = (msgs.data ?? []).map((m) => m.id);
+  const arr = await sb.from('message_deletes').insert(ids.map((id) => ({ message_id: id, user_id: myId }))).select('id');
+  check('数组 insert message_deletes → 多行返回',
+    !arr.error && (arr.data ?? []).length === ids.length && ids.length > 0, arr);
+  await sb.from('message_deletes').delete().in('message_id', ids);
+  if (ids[0]) {
+    await sb.from('message_visibility').insert({ message_id: ids[0], user_id: myId });
+    const dup = await sb.from('message_visibility').insert({ message_id: ids[0], user_id: myId });
+    check('重复隐藏 → error.code=23505 透传到适配层', dup.error?.code === '23505', dup);
+    await sb.from('message_visibility').delete().eq('message_id', ids[0]);
+  }
+  const sendRes = await sb.channel('typing-test').send({ type: 'broadcast', event: 'typing', payload: {} });
+  check('channel.send() 空实现 → ok 不抛错', sendRes === 'ok', sendRes);
+  const s1 = await sb.auth.getSession();
+  const s2 = await sb.auth.getSession();
+  check('getSession 30s 缓存 → 两次同一 session token',
+    !!s1.data?.session?.access_token && s1.data.session.access_token === s2.data?.session?.access_token,
+    { a: !!s1.data?.session, b: !!s2.data?.session });
+}
+
+// ── 2.1.0 位置隐私 + 导出/注销（HTTP 直测后端新接口）──────────────────────
+section('位置隐私 + 导出/注销');
+{
+  // peer 写位置；本人（会话对方）可读，陌生人读不到
+  await fetch(`${BASE}/api/db`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${peerToken}` },
+    body: JSON.stringify({
+      op: 'update', table: 'profiles',
+      values: { last_lat: 31.2304, last_lng: 121.4737, presence_state: 'online' },
+      filters: [{ t: 'eq', c: 'id', v: peerId }],
+    }),
+  });
+  const asPeer = await sb.from('profiles').select('id,last_lat,presence_state').eq('id', peerId).single();
+  check('会话对方读 peer 位置 → 可见', asPeer.data?.last_lat === 31.2304, asPeer);
+  const strangerName = `stranger_${RUN}`;
+  const stranger = await fetch(`${BASE}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: strangerName, password: 'pass1234' }),
+  }).then((r) => r.json());
+  const strangerView = await fetch(`${BASE}/api/db`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${stranger?.data?.session?.access_token}` },
+    body: JSON.stringify({
+      op: 'select', table: 'profiles', columns: 'id,username,last_lat,presence_state', single: true,
+      filters: [{ t: 'eq', c: 'id', v: peerId }],
+    }),
+  }).then((r) => r.json());
+  check('陌生人读 peer 位置 → 列被剥离',
+    strangerView?.data?.id === peerId && !('last_lat' in (strangerView?.data ?? {})), strangerView);
+
+  // 导出 + 注销：用陌生人账号自注销验证全链路
+  const st = stranger?.data?.session?.access_token;
+  const exp = await fetch(`${BASE}/api/auth/export`, { headers: { Authorization: `Bearer ${st}` } }).then((r) => r.json());
+  check('导出 → 本人资料齐全', exp?.data?.profile?.username === strangerName, exp?.data?.profile);
+  const del = await fetch(`${BASE}/api/auth/delete-account`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${st}` },
+    body: JSON.stringify({ password: 'pass1234', confirm: 'DELETE_ACCOUNT' }),
+  }).then((r) => r.json());
+  check('注销 → deleted', del?.data?.deleted === true, del);
+  const relogin = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: strangerName, password: 'pass1234' }),
+  });
+  check('注销后无法登录 → 401', relogin.status === 401, relogin.status);
+}
+
 // ── 删除整个会话（deleteConversation 真实链路：upsert 标记 + purge RPC）──────
 // ⚠️ 回归：适配层曾缺 .upsert()，selfhost 下删会话直接 TypeError；
 //    smoke 直测 RPC 绕过了前端链路没测出来，此处必须走适配器全链路。

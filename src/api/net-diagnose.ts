@@ -8,7 +8,7 @@
 import Taro from '@tarojs/taro';
 import { projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey } from '@/supabase/client';
 import { getDeviceInfo, getAppBaseInfo } from '@/lib/system-info';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn } from '../lib/logger';
 
 export type ItemStatus = 'pass' | 'warn' | 'fail' | 'na' | 'pending' | 'unsupported';
 
@@ -322,7 +322,7 @@ export function toAsciiHost(host: string): string {
       .map((label) => (/[^\x00-\x7F]/.test(label) ? `xn--${punycodeEncode(label)}` : label))
       .join('.');
   } catch (e) {
-    console.warn('[net-diagnose] punycode 转换失败，按原样送服务端:', e);
+    logWarn('[net-diagnose] punycode 转换失败，按原样送服务端:', e);
     return host;
   }
 }

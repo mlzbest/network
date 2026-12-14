@@ -62,7 +62,7 @@ export default function LoginDetailSheet({ peerName, stats, window: win, onClose
               >
                 <View
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: i === 0 ? 'var(--success, #22c55e)' : 'var(--muted-foreground, #9ca3af)' }}
+                  style={{ backgroundColor: i === 0 ? 'var(--success, #15803d)' : 'var(--muted-foreground, #64748b)' }}
                 />
                 <Text className="text-sm text-foreground flex-1">{formatLoginDetailTime(iso)}</Text>
                 {i === 0 && (
@@ -79,7 +79,7 @@ export default function LoginDetailSheet({ peerName, stats, window: win, onClose
         )}
 
         <View
-          className="mt-5 bg-secondary rounded-lg py-3 flex items-center justify-center"
+          className="mt-5 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
           onClick={onClose}
         >
           <Text className="text-muted-foreground leading-none">关闭</Text>

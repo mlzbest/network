@@ -1,13 +1,14 @@
-import { View, Text, Input, Image } from '@tarojs/components';
+import { View, Text, Input, Image, Button } from '@tarojs/components';
 import Taro, { useDidShow, useDidHide } from '@tarojs/taro';
 import { useAuthStore } from '@/store/auth-store';
 import { getAccountEmail } from '@/api/auth';
+import { exportMyData, deleteMyAccount } from '@/api/account';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { useRef, useEffect, useState, useCallback } from 'react';
 import * as profilesApi from '@/api/profiles';
 import { useProfilesStore } from '@/store/profiles-store';
 import { getWindowInfo } from '@/lib/system-info';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn, logErr } from '@/lib/logger';
 import { uploadToSupabase, selectMediaFiles, compressAndUploadAvatar } from '@/lib/upload';
 import { supabaseUrl } from '@/supabase/client';
 import {
@@ -35,61 +36,13 @@ import { reportPresence } from '@/lib/presence';
 import { clearPresenceQueue } from '@/lib/presence-queue';
 import ErrorBoundary from '@/components/error-boundary';
 import ErrorLogPanel from '@/components/error-log-panel';
+import TermsSheet from '@/components/terms-sheet';
+import OfflineBar from '@/components/offline-bar';
 import { useThemeClass, useThemeStore, type ThemePreference } from '@/store/theme-store';
+import { getDisplayName, getInitial, resolveAppVersion } from './format';
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/profile/index';
-
-function getDisplayName(user: { user_metadata?: { nickname?: string; username?: string } } | null): string {
-  const meta = user?.user_metadata ?? {};
-  return meta.nickname || meta.username || '微信用户';
-}
-
-function getInitial(name: string): string {
-  return name.charAt(0) || '?';
-}
-
-/**
- * 「关于」里的版本号真源解析（按可信度从高到低取第一个可用值）：
- * ① 微信小程序后台的**实际发布版本号** —— `getAccountInfoSync().miniProgram.version`
- *    （仅正式版返回，形如 `64`；开发版与体验版该字段为空字符串）
- * ② 兜底 `APP_RELEASE_VERSION`（构建期注入，真源是 src/lib/app-release.ts 的 CHANGELOG
- *    顶部条目，由 config/app-version.cjs 解析并同步到 package.json）。
- * ⚠️ 为什么不直接用 package.json 的 version：那个值历史上长期停在脚手架占位、从不递增。
- *    现在它由构建脚本自动对齐 CHANGELOG，所以两者等价；前端统一读注入常量，避免运行时
- *    依赖文件读取。正式版仍以微信回包为准。
- * ⚠️ 展示格式统一走 `formatVersionLabel`（大写 V + 纯数字发布序号，如 `V64`）——
- *    与更新日志条目同源同格式，避免两处前缀/大小写不一致。
- * ⚠️ Taro 类型里 miniProgram 只有 appId/envVersion/version 三字段，真机透传的其它字段
- *    需先断言再取用。
- *
- * ⚠️ **必须先按环境门控，不能只靠 try/catch**（H5 预览实测踩过）：
- *    `Taro.getAccountInfoSync()` 在 H5 端**返回 rejected Promise**（errMsg:
- *    `getAccountInfoSync:fail 暂时不支持 API`），同步 try/catch **捕不到**，
- *    会冒成 `unhandledrejection` → 控制台 `Uncaught Object`。
- *    与 `getMenuButtonBoundingClientRect` 是同一类坑（见 AGENTS.md 自绘导航栏条目），
- *    统一做法：先用 `Taro.getEnv() === Taro.ENV_TYPE.WEAPP` 门控，非小程序端直接走兜底分支。
- */
-function resolveAppVersion(): { text: string; source: string; raw: string } {
-  const fallback = { text: formatVersionLabel(APP_RELEASE_VERSION), source: '构建版本', raw: APP_RELEASE_VERSION };
-  // 非微信小程序端（H5 预览 / 其它端）没有账号信息接口，直接兜底，避免 rejected Promise 冒成未捕获异常
-  if (Taro.getEnv() !== Taro.ENV_TYPE.WEAPP) return fallback;
-  try {
-    const info = Taro.getAccountInfoSync();
-    const mp = info?.miniProgram as { appId?: string; envVersion?: string; version?: string } | undefined;
-    const envVersion = mp?.envVersion ?? '';
-    const released = (mp?.version ?? '').trim();
-    if (released) return { text: formatVersionLabel(released), source: '微信正式版', raw: released };
-    return {
-      text: formatVersionLabel(APP_RELEASE_VERSION),
-      source: envVersion === 'develop' ? '开发版(构建版本)' : '构建版本',
-      raw: APP_RELEASE_VERSION,
-    };
-  } catch (e) {
-    console.warn('[profile] 读取小程序账号信息失败，版本号回退发布版本常量:', e);
-    return fallback;
-  }
-}
 
 export default function ProfilePage() {
   const themeClass = useThemeClass();
@@ -114,11 +67,21 @@ export default function ProfilePage() {
   const [emailCodeSent, setEmailCodeSent] = useState(false);
   const [submittingEmail, setSubmittingEmail] = useState(false);
 
-  // 清除本地数据弹层状态（诊断历史 / AI 会话与模型配置 / 聊天缓存，勾选后清除）
+  // 清除本地数据弹层状态（诊断历史 / 旧版遗留数据 / 聊天缓存，勾选后清除）
   const [clearModalVisible, setClearModalVisible] = useState(false);
   const [clearDiag, setClearDiag] = useState(true);
   const [clearAi, setClearAi] = useState(false);
   const [clearChat, setClearChat] = useState(false);
+
+  // 账号与数据：导出 / 注销（注销需二次确认 + 输密码）
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deletePwd, setDeletePwd] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [exportingData, setExportingData] = useState(false);
+  const [termsVisible, setTermsVisible] = useState(false);
+  // 本机「已设密」标记仅作缓存：刚设密后 session 尚未刷新时先行翻转文案；
+  // 权威判定用后端 session.user.has_password（换设备也准），见 needSetPassword。
+  const [pwdSetLocally, setPwdSetLocally] = useState(false);
 
   // 功能⑦：在线状态可见性确认弹层（开/关都先说明后果再落库，避免误触导致对方看不到自己）
   const [presenceModalVisible, setPresenceModalVisible] = useState(false);
@@ -133,6 +96,39 @@ export default function ProfilePage() {
   const [nickInput, setNickInput] = useState('');
   const [savingNick, setSavingNick] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  // 微信一键登录建号：用户名 wx_ 前缀或占位邮箱 @wx.local；此类账号初始无密码
+  const isWechatAccount =
+    (myProfile?.username || '').startsWith('wx_') || (user?.email || '').endsWith('@wx.local');
+  // 后端 has_password 为权威：true→修改密码（哪怕本机无标记，如换设备）；
+  // false→设置密码（本机标记为真说明刚在本机设过、session 未刷新，缓存优先）；
+  // 字段缺失（legacy / 过渡 user）→ 回落微信账号+本机标记旧判定。
+  const serverHasPassword = (user as { has_password?: boolean } | null)?.has_password;
+  const needSetPassword =
+    serverHasPassword === true
+      ? false
+      : serverHasPassword === false
+        ? !pwdSetLocally
+        : isWechatAccount && !pwdSetLocally;
+
+  // 注册成功后的一次性绑邮箱引导（login 页写标记）：可跳过，落点即本页绑邮箱弹层
+  useEffect(() => {
+    if (!user) return;
+    try {
+      setPwdSetLocally(Taro.getStorageSync(`pwd_set_${user.id}`) === '1');
+      if (Taro.getStorageSync('pending_bind_email_hint') === '1') {
+        Taro.removeStorageSync('pending_bind_email_hint');
+        Taro.showModal({
+          title: '建议绑定邮箱',
+          content: '绑定真实邮箱后，忘记密码时可通过邮件找回；不绑定则无法找回密码。',
+          confirmText: '去绑定',
+          cancelText: '稍后再说',
+        }).then((res) => {
+          if (res.confirm) setEmailModalVisible(true);
+        }).catch(() => {});
+      }
+    } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   // 进页即确保自己的资料在全局 store 里（命中内存则零请求）。
   useEffect(() => {
@@ -159,7 +155,7 @@ export default function ProfilePage() {
           const cr = String(head.header?.['content-range'] || head.header?.['Content-Range'] || '');
           total = cr ? Number(cr.split('/')[1]) || 0 : Number(head.header?.['content-length'] || 0);
         } catch (e) {
-          console.warn('[profile] 头像体积探测失败，按前缀判定跳过:', e);
+          logWarn('[profile] 头像体积探测失败，按前缀判定跳过:', e);
         }
         const hasPrefix = !!url.split('/').pop()?.startsWith('av400-');
         // 无 av400- 前缀 → 必是原图；有前缀但体积仍 >300KB → 说明上次压缩静默失效，仍需重压
@@ -187,7 +183,7 @@ export default function ProfilePage() {
         logDbg(`[profile] ✅ 存量头像自愈完成，新体积 ${size} bytes，地址:`, publicUrl.slice(0, 60));
         Taro.showToast({ title: '头像已优化', icon: 'none' });
       } catch (e) {
-        console.warn('[profile] 存量头像自愈失败（不影响使用）:', e);
+        logWarn('[profile] 存量头像自愈失败（不影响使用）:', e);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -272,6 +268,83 @@ export default function ProfilePage() {
   });
 
   // ===== 所有事件处理函数必须在 early return 之前定义（hooks 规则要求）=====
+
+  // 导出我的数据：拉 JSON 后优先存文件，失败回落复制到剪贴板
+  const handleExportData = useCallback(async () => {
+    if (exportingData) return;
+    setExportingData(true);
+    bumpGuard(genRef.current);
+    try {
+      const text = await exportMyData();
+      let saved = false;
+      try {
+        const fs = Taro.getFileSystemManager();
+        const filePath = `${(Taro as any).env?.USER_DATA_PATH || ''}/my-data-export.json`;
+        if (filePath.startsWith('/')) {
+          await new Promise<void>((resolve, reject) => {
+            fs.writeFile({ filePath, data: text, encoding: 'utf8', success: () => resolve(), fail: reject });
+          });
+          saved = true;
+        }
+      } catch { /* 存文件失败回落剪贴板 */ }
+      if (!saved) {
+        await Taro.setClipboardData({ data: text });
+      }
+      Taro.showModal({
+        title: '导出完成',
+        content: saved
+          ? '数据已保存为 my-data-export.json（小程序本地文件）。'
+          : '数据 JSON 已复制到剪贴板，请粘贴保存。',
+        confirmText: '知道了',
+        showCancel: false,
+      });
+    } catch (e) {
+      Taro.showModal({ title: '导出失败', content: (e as Error).message, confirmText: '知道了', showCancel: false });
+    } finally {
+      setExportingData(false);
+    }
+  }, [exportingData]);
+
+  // 注销第一步确认 → 输密码弹层（提交即第二步确认）
+  const openDeleteModal = useCallback(async () => {
+    bumpGuard(genRef.current);
+    const confirm = await Taro.showModal({
+      title: '注销账号',
+      content: '注销后资料、位置、步数与登录记录将被清除且不可恢复；对方会话中的记录会保留但发送者变为「已注销用户」。建议先导出数据。确定继续？',
+      confirmText: '继续注销',
+      cancelText: '取消',
+    });
+    if (confirm.confirm) {
+      setDeletePwd('');
+      setDeleteModalVisible(true);
+    }
+  }, []);
+
+  const handleDeleteAccount = useCallback(async () => {
+    if (deletingAccount) return;
+    if (!deletePwd) {
+      Taro.showToast({ title: '请输入密码确认', icon: 'none' });
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await deleteMyAccount(deletePwd);
+      setDeleteModalVisible(false);
+      abandonGuard();
+      await signOut().catch(() => {});
+      Taro.showModal({
+        title: '账号已注销',
+        content: '你的资料与个人数据已清除，登录态已失效。',
+        confirmText: '知道了',
+        showCancel: false,
+      });
+      Taro.reLaunch({ url: '/pages/chats/index' });
+    } catch (e) {
+      Taro.showModal({ title: '注销失败', content: (e as Error).message, confirmText: '知道了', showCancel: false });
+    } finally {
+      setDeletingAccount(false);
+    }
+  }, [deletingAccount, deletePwd, signOut]);
 
   const handleSignOut = useCallback(async () => {
     const confirm = await Taro.showModal({
@@ -373,7 +446,7 @@ export default function ProfilePage() {
       upsertProfiles([updated]);
       Taro.showToast({ title: '头像已更新', icon: 'success' });
     } catch (e) {
-      console.error('[profile] ❌ 头像设置失败:', e);
+      logErr('[profile] ❌ 头像设置失败:', e);
       Taro.showModal({
         title: '头像设置失败',
         content: (e as Error).message,
@@ -501,7 +574,7 @@ export default function ProfilePage() {
       bumpGuard(genRef.current);
       Taro.showToast({ title: '邮箱已修改', icon: 'success' });
     } catch (e) {
-      console.error('[profile] ❌ 修改邮箱失败:', e);
+      logErr('[profile] ❌ 修改邮箱失败:', e);
       Taro.showModal({
         title: '修改失败',
         content: (e as Error).message,
@@ -540,7 +613,7 @@ export default function ProfilePage() {
         } catch { /* 单个 key 删除失败忽略 */ }
       }
     } catch (e) {
-      console.warn('[profile] 扫描聊天缓存失败:', e);
+      logWarn('[profile] 扫描聊天缓存失败:', e);
     }
     return removed;
   };
@@ -552,7 +625,7 @@ export default function ProfilePage() {
     }
     const parts: string[] = [];
     if (clearDiag) parts.push('诊断历史');
-    if (clearAi) parts.push('AI 会话与模型配置');
+    if (clearAi) parts.push('旧版遗留数据');
     if (clearChat) parts.push('本地缓存');
     const confirm = await Taro.showModal({
       title: '确认清除',
@@ -571,7 +644,7 @@ export default function ProfilePage() {
       setClearModalVisible(false);
       Taro.showToast({ title: '已清除', icon: 'success' });
     } catch (e) {
-      console.error('[profile] ❌ 清除本地数据失败:', e);
+      logErr('[profile] ❌ 清除本地数据失败:', e);
       Taro.showModal({
         title: '清除失败',
         content: (e as Error).message,
@@ -583,7 +656,7 @@ export default function ProfilePage() {
 
   const handleSubmitPwd = useCallback(async () => {
     if (submittingPwd) return;
-    if (!currentPwd) {
+    if (!needSetPassword && !currentPwd) {
       Taro.showToast({ title: '请输入当前密码', icon: 'none' });
       return;
     }
@@ -597,9 +670,15 @@ export default function ProfilePage() {
     }
     setSubmittingPwd(true);
     try {
-      await updatePassword(newPwd, currentPwd);
+      // 首次设密：后端对无密码账号仅凭登录态放行、忽略 currentPassword（但要求非空），
+      // 故传新密码占位；有密码账号正常验旧密。
+      await updatePassword(newPwd, needSetPassword ? newPwd : currentPwd);
+      if (needSetPassword && user) {
+        try { Taro.setStorageSync(`pwd_set_${user.id}`, '1'); } catch { /* ignore */ }
+        setPwdSetLocally(true);
+      }
       setPwdModalVisible(false);
-      Taro.showToast({ title: '密码已修改', icon: 'success' });
+      Taro.showToast({ title: needSetPassword ? '密码已设置' : '密码已修改', icon: 'success' });
     } catch (e) {
       Taro.showModal({
         title: '修改失败',
@@ -610,12 +689,13 @@ export default function ProfilePage() {
     } finally {
       setSubmittingPwd(false);
     }
-  }, [submittingPwd, currentPwd, newPwd, confirmPwd, updatePassword]);
+  }, [submittingPwd, currentPwd, newPwd, confirmPwd, updatePassword, needSetPassword, user]);
 
   if (!loaded) {
     return (
-      <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
-        <Text className="text-muted-foreground">加载中...</Text>
+      <View className={`min-h-screen bg-background flex flex-col items-center justify-center gap-3 ${themeClass}`}>
+        <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
+        <Text className="text-muted-foreground text-sm">加载中...</Text>
       </View>
     );
   }
@@ -625,16 +705,15 @@ export default function ProfilePage() {
   const name = getDisplayName(user);
 
   // 「关于」版本号：早退分支之后现取（避免未登录/加载中无意义调用）。
-  // 日志同时打印来源，便于真机核对「显示的版本到底取自哪里」。
   const version = resolveAppVersion();
-  logDbg(`[profile] ℹ️ 版本号展示: ${version.text} (来源 ${version.source})`);
   // ⚠️ 更新日志的「当前版本」基准必须用**构建期常量**，不能用 version.raw。
   // 正式版里 version.raw 是微信回包的真实发布号（如 66），而 CHANGELOG 是随代码一起打包的
   // 静态数据——若本次发版忘了在 CHANGELOG 顶部追加条目，两者就会不一致：徽标会落到旧条目上，
   // 用户看到「关于显示 V66、更新日志最新却是 V65」。这里显式比对并告警，让漂移在日志里可见。
   const changelogVersion = RELEASE_VERSION;
   if (version.raw && version.raw !== changelogVersion) {
-    console.warn(
+    // 渲染期只降级 logDbg（生产静默），避免每次渲染刷 warn
+    logDbg(
       `[profile] ⚠️ 版本号与更新日志不一致：关于=${version.text}(${version.source})，` +
         `更新日志最新=${formatVersionLabel(changelogVersion)}。` +
         '请在 src/lib/app-release.ts 的 CHANGELOG 顶部追加本次发版条目。',
@@ -660,29 +739,33 @@ export default function ProfilePage() {
   return (
     <ErrorBoundary route="pages/profile/index">
     <PrivacyShield>
-    <View className={`min-h-screen bg-background flex flex-col items-center px-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 48}px` }}>
-      <View className="w-20 h-20 rounded-full bg-secondary flex items-center justify-center mb-4 overflow-hidden" onClick={handleChangeAvatar}>
+    <View className={`min-h-screen bg-background flex flex-col items-center px-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
+      <OfflineBar />
+      <View className="w-20 h-20 rounded-full bg-secondary flex items-center justify-center mb-4 overflow-hidden active:opacity-60" onClick={handleChangeAvatar}>
         {myProfile?.avatar_url ? (
           <SignedImage url={myProfile.avatar_url} className="w-20 h-20" />
         ) : (
           <Text className="text-secondary-foreground text-2xl font-bold">{getInitial(name)}</Text>
         )}
       </View>
-      <Text className="text-xl font-bold text-foreground mb-1">
+      <Text className="text-xl font-bold text-foreground mb-1 max-w-full truncate">
         {myProfile?.nickname || myProfile?.username || name}
       </Text>
+      {myProfile?.username ? (
+        <Text className="text-xs text-muted-foreground mb-1 max-w-full truncate">用户名：{myProfile.username}</Text>
+      ) : null}
       <Text className="text-xs text-muted-foreground mb-2">
         {uploadingAvatar ? '头像上传中...' : '点击头像更换'}
       </Text>
 
       {/* 昵称编辑入口 */}
       <View
-        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-6"
+        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-6 active:bg-muted"
         onClick={openNickModal}
       >
-        <View className="flex flex-col">
+        <View className="flex flex-col flex-1 min-w-0 mr-3">
           <Text className="text-xs text-muted-foreground">昵称</Text>
-          <Text className="text-foreground mt-1">
+          <Text className="text-foreground mt-1 truncate">
             {myProfile?.nickname || myProfile?.username || '未设置'}
           </Text>
         </View>
@@ -690,12 +773,12 @@ export default function ProfilePage() {
       </View>
 
       <View
-        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4"
+        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4 active:bg-muted"
         onClick={openEmailModal}
       >
         <View className="flex flex-col flex-1 overflow-hidden">
           <Text className="text-xs text-muted-foreground">登录邮箱</Text>
-          <Text className={accountEmail ? 'text-foreground mt-1' : 'text-muted-foreground mt-1'}>
+          <Text className={accountEmail ? 'text-foreground mt-1 truncate' : 'text-muted-foreground mt-1'}>
             {accountEmail || '未设置（建议填写，否则无法接收重置密码邮件）'}
           </Text>
         </View>
@@ -703,25 +786,25 @@ export default function ProfilePage() {
       </View>
 
       <View
-        className="w-full bg-card border border-border rounded-lg py-3 flex items-center justify-center mt-12"
+        className="w-full bg-card border border-border rounded-lg py-3 flex items-center justify-center mt-12 active:bg-muted"
         onClick={openPwdModal}
       >
-        <Text className="text-foreground font-medium">修改密码</Text>
+        <Text className="text-foreground font-medium">{needSetPassword ? '设置密码' : '修改密码'}</Text>
       </View>
 
       <View
-        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4"
+        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4 active:bg-muted"
         onClick={openClearModal}
       >
         <View className="flex flex-col">
           <Text className="text-xs text-muted-foreground">清除本地数据</Text>
-          <Text className="text-foreground mt-1">诊断历史 / AI 会话 / 本地缓存</Text>
+          <Text className="text-foreground mt-1">诊断历史 / 本地缓存</Text>
         </View>
         <View className="i-lucide-chevron-right w-5 h-5 text-muted-foreground shrink-0" />
       </View>
 
       <View
-        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4"
+        className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4 active:bg-muted"
         onClick={openPresenceModal}
       >
         <View className="flex flex-col flex-1 min-w-0 mr-3">
@@ -729,18 +812,22 @@ export default function ProfilePage() {
           <Text className="text-foreground mt-1">{myProfile?.hide_presence ? '已隐藏：对方看不到你在不在' : '公开：对方可看到你的在线状态'}</Text>
         </View>
         <View
-          className="w-5 h-5 rounded shrink-0 flex items-center justify-center border"
-          style={
-            myProfile?.hide_presence
-              ? { backgroundColor: 'var(--info, #2563eb)', borderColor: 'var(--info, #2563eb)' }
-              : { borderColor: 'var(--border, #e2e8f0)' }
-          }
+          className="w-11 h-11 -mr-3 shrink-0 flex items-center justify-center active:opacity-60"
           onClick={(e) => {
             e.stopPropagation();
             openPresenceModal();
           }}
         >
-          {myProfile?.hide_presence ? <View className="i-lucide-check w-4 h-4 text-info-foreground" /> : null}
+          <View
+            className="w-5 h-5 rounded flex items-center justify-center border"
+            style={
+              myProfile?.hide_presence
+                ? { backgroundColor: 'var(--info, #2563eb)', borderColor: 'var(--info, #2563eb)' }
+                : { borderColor: 'var(--border, #e2e8f0)' }
+            }
+          >
+            {myProfile?.hide_presence ? <View className="i-lucide-check w-4 h-4 text-info-foreground" /> : null}
+          </View>
         </View>
       </View>
 
@@ -759,7 +846,7 @@ export default function ProfilePage() {
             return (
               <View
                 key={opt.value}
-                className={`flex-1 rounded-md py-2 flex items-center justify-center ${selected ? 'bg-primary' : ''}`}
+                className={`flex-1 rounded-md py-3 flex items-center justify-center active:opacity-60 ${selected ? 'bg-primary' : ''}`}
                 onClick={() => setThemePreference(opt.value)}
               >
                 <Text className={selected ? 'text-primary-foreground text-sm font-medium' : 'text-muted-foreground text-sm'}>
@@ -769,6 +856,9 @@ export default function ProfilePage() {
             );
           })}
         </View>
+        <Text className="block text-xs text-muted-foreground mt-2 leading-relaxed">
+          手动选择浅色/深色时，顶部胶囊与底部标签栏仍跟随微信系统外观，可能与页面不一致。
+        </Text>
       </View>
 
       {/* 关于：应用名 + 实际版本号（正式版取微信后台版本，体验版带构建号，其余兜底 package.json） */}
@@ -794,12 +884,48 @@ export default function ProfilePage() {
       {/* 错误记录：页面崩溃 / 未捕获异常的事后查看入口（数据源与 ErrorBoundary 同源） */}
       <ErrorLogPanel onToggle={() => bumpGuard(genRef.current)} />
 
+      {/* 账号与数据：导出 / 注销（合规入口，样式沿用上方卡片） */}
+      <View className="w-full bg-card border border-border rounded-lg px-4 py-3 mt-4">
+        <Text className="text-xs text-muted-foreground">账号与数据</Text>
+        <View className="flex flex-row items-center justify-between py-3 border-b border-border active:bg-muted" onClick={() => { setTermsVisible(true); bumpGuard(genRef.current); }}>
+          <View className="flex flex-col">
+            <Text className="text-foreground">用户协议与隐私政策</Text>
+            <Text className="text-xs text-muted-foreground mt-1">数据收集、第三方服务与你的权利</Text>
+          </View>
+          <View className="i-lucide-chevron-right w-5 h-5 text-muted-foreground shrink-0" />
+        </View>
+        <View className="flex flex-row items-center justify-between py-3 border-b border-border active:bg-muted" onClick={handleExportData}>
+          <View className="flex flex-col">
+            <Text className="text-foreground">导出我的数据</Text>
+            <Text className="text-xs text-muted-foreground mt-1">资料 / 消息 / 位置 / 步数（JSON）</Text>
+          </View>
+          <Text className="text-xs text-muted-foreground">{exportingData ? '导出中...' : '导出'}</Text>
+        </View>
+        <View className="flex flex-row items-center justify-between py-3 active:bg-muted" onClick={openDeleteModal}>
+          <View className="flex flex-col">
+            <Text className="text-destructive">注销账号</Text>
+            <Text className="text-xs text-muted-foreground mt-1">清除个人数据，不可恢复</Text>
+          </View>
+          <View className="i-lucide-chevron-right w-5 h-5 text-muted-foreground shrink-0" />
+        </View>
+      </View>
+
+      <Button
+        openType="feedback"
+        className="w-full bg-card border border-border rounded-lg py-3 flex items-center justify-center mt-4 active:bg-muted"
+        style={{ lineHeight: 'normal' }}
+      >
+        <Text className="text-foreground font-medium">意见反馈</Text>
+      </Button>
+
       <View
-        className="w-full bg-card border border-border rounded-lg py-3 flex items-center justify-center mt-4"
+        className="w-full bg-card border border-border rounded-lg py-3 flex items-center justify-center mt-4 active:bg-muted"
         onClick={handleSignOut}
       >
         <Text className="text-destructive font-medium">退出登录</Text>
       </View>
+
+      {termsVisible && <TermsSheet onClose={() => setTermsVisible(false)} />}
 
       {/* 昵称编辑弹层 */}
       {nickModalVisible && (
@@ -815,6 +941,7 @@ export default function ProfilePage() {
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 value={nickInput}
                 maxlength={20}
                 placeholder="输入新昵称"
@@ -825,13 +952,13 @@ export default function ProfilePage() {
 
             <View className="flex flex-row gap-3">
               <View
-                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={closeNickModal}
               >
                 <Text className="text-secondary-foreground">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={handleSaveNick}
               >
                 <Text className="text-primary-foreground font-medium">
@@ -859,6 +986,7 @@ export default function ProfilePage() {
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 value={emailInput}
                 maxlength={254}
                 placeholder="name@example.com"
@@ -872,6 +1000,7 @@ export default function ProfilePage() {
               <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
                 <Input
                   className="w-full bg-transparent text-foreground"
+                  cursorSpacing={80}
                   value={emailCode}
                   maxlength={10}
                   type="number"
@@ -884,13 +1013,13 @@ export default function ProfilePage() {
 
             <View className="flex flex-row gap-3">
               <View
-                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={closeEmailModal}
               >
                 <Text className="text-secondary-foreground">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={handleSubmitEmail}
               >
                 <Text className="text-primary-foreground font-medium">
@@ -917,12 +1046,12 @@ export default function ProfilePage() {
 
             {[
               { label: '网络诊断历史', desc: '历史探测记录与对比数据', checked: clearDiag, setter: setClearDiag },
-              { label: 'AI 会话与模型配置', desc: '全部对话记录、自定义模型及 Key', checked: clearAi, setter: setClearAi },
+              { label: '旧版遗留数据', desc: '旧版本保存在本机的数据', checked: clearAi, setter: setClearAi },
               { label: '本地缓存', desc: '离线快照与头像缓存，联网后可重新拉取', checked: clearChat, setter: setClearChat },
             ].map((item) => (
               <View
                 key={item.label}
-                className="flex flex-row items-center py-3 border-b border-border"
+                className="flex flex-row items-center py-3 border-b border-border active:bg-muted"
                 onClick={() => item.setter(!item.checked)}
               >
                 <View
@@ -939,13 +1068,13 @@ export default function ProfilePage() {
 
             <View className="flex flex-row gap-3 mt-6">
               <View
-                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={closeClearModal}
               >
                 <Text className="text-secondary-foreground">取消</Text>
               </View>
               <View
-                className="flex-1 bg-destructive rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-destructive rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={handleConfirmClear}
               >
                 <Text className="text-destructive-foreground font-medium">确认清除</Text>
@@ -975,17 +1104,59 @@ export default function ProfilePage() {
 
             <View className="flex flex-row gap-3">
               <View
-                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={closePresenceModal}
               >
                 <Text className="text-secondary-foreground">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={() => handleSavePresence(!myProfile?.hide_presence)}
               >
                 <Text className="text-primary-foreground font-medium">
                   {savingPresence ? '保存中...' : myProfile?.hide_presence ? '改为公开' : '改为隐藏'}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {deleteModalVisible && (
+        <View
+          className="fixed inset-0 z-50 flex items-center justify-center px-8"
+          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
+          onClick={() => { if (!deletingAccount) setDeleteModalVisible(false); }}
+        >
+          <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
+            <Text className="block text-lg font-bold text-foreground mb-1">确认注销账号</Text>
+            <Text className="block text-xs text-muted-foreground mb-5">
+              输入当前密码后点击「确认注销」，资料、位置、步数与登录记录将被清除且不可恢复。
+            </Text>
+            <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
+              <Input
+                className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
+                password
+                value={deletePwd}
+                placeholder="输入当前密码"
+                placeholderClass="text-muted-foreground"
+                onInput={(e) => setDeletePwd(e.detail.value)}
+              />
+            </View>
+            <View className="flex flex-row gap-3">
+              <View
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
+                onClick={() => { if (!deletingAccount) setDeleteModalVisible(false); }}
+              >
+                <Text className="text-secondary-foreground">取消</Text>
+              </View>
+              <View
+                className="flex-1 bg-destructive rounded-lg py-3 flex items-center justify-center active:opacity-60"
+                onClick={handleDeleteAccount}
+              >
+                <Text className="text-destructive-foreground font-medium">
+                  {deletingAccount ? '注销中...' : '确认注销'}
                 </Text>
               </View>
             </View>
@@ -1003,12 +1174,18 @@ export default function ProfilePage() {
             className="w-full bg-card rounded-xl p-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <Text className="block text-lg font-bold text-foreground mb-1">修改密码</Text>
-            <Text className="block text-xs text-muted-foreground mb-5">新密码至少 6 位，修改后请用新密码重新登录</Text>
+            <Text className="block text-lg font-bold text-foreground mb-1">{needSetPassword ? '设置密码' : '修改密码'}</Text>
+            <Text className="block text-xs text-muted-foreground mb-5">
+              {needSetPassword
+                ? '你的微信账号尚未设置密码。设置后可用用户名 + 密码登录（至少 6 位）。'
+                : '新密码至少 6 位，修改后请用新密码重新登录'}
+            </Text>
 
+            {!needSetPassword && (
             <View className="bg-secondary rounded-lg px-4 py-3 mb-3">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 password
                 value={currentPwd}
                 placeholder="输入当前密码"
@@ -1016,10 +1193,12 @@ export default function ProfilePage() {
                 onInput={(e) => setCurrentPwd(e.detail.value)}
               />
             </View>
+            )}
 
             <View className="bg-secondary rounded-lg px-4 py-3 mb-3">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 password
                 value={newPwd}
                 placeholder="输入新密码"
@@ -1031,6 +1210,7 @@ export default function ProfilePage() {
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 password
                 value={confirmPwd}
                 placeholder="再次输入新密码"
@@ -1041,17 +1221,17 @@ export default function ProfilePage() {
 
             <View className="flex flex-row gap-3">
               <View
-                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={closePwdModal}
               >
                 <Text className="text-secondary-foreground">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={handleSubmitPwd}
               >
                 <Text className="text-primary-foreground font-medium">
-                  {submittingPwd ? '提交中...' : '确认修改'}
+                  {submittingPwd ? '提交中...' : needSetPassword ? '确认设置' : '确认修改'}
                 </Text>
               </View>
             </View>

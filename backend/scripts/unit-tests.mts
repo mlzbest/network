@@ -16,6 +16,7 @@ process.env.JWT_SECRET ??= 'unit-test-only-secret-0123456789';
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const { runQuery, parseOr } = await import('../src/data/query-engine.js');
 const { ownershipWhere, isConversationParticipant, classifyMessageUpdate, DELETE_ALLOWED_TABLES } =
@@ -151,6 +152,52 @@ await check('硬删白名单：标记表可删，messages/conversations/profiles
     'u1',
   );
   assert.ok(r2.error);
+});
+
+
+console.log('2.1.0 count/数组/not/位置隐私（纯逻辑层）');
+await check('ownershipWhere：login_events/定位历史 select 本人+会话对方，写仅本人', () => {
+  const sel = ownershipWhere('login_events', 'select', 'u1');
+  assert.ok(sel?.sql.includes('conversations'));
+  assert.equal(sel?.params.length, 4);
+  assert.equal(ownershipWhere('login_events', 'insert', 'u1')?.sql, 'user_id = ?');
+  assert.ok(ownershipWhere('user_location_history', 'select', 'u1')?.sql.includes('conversations'));
+  assert.equal(ownershipWhere('user_we_run_steps', 'select', 'u1')?.sql, 'user_id = ?');
+});
+await check('位置/在线私有列当过滤/排序列被拒（预言机）', async () => {
+  for (const col of ['last_lat', 'last_lng', 'last_login_at', 'presence_state']) {
+    const r = await runQuery(
+      { op: 'select', table: 'profiles', filters: [{ t: 'gt', c: col, v: 0 }] },
+      'u1',
+    );
+    assert.ok(r.error, `${col} 过滤应被拒`);
+    const r2 = await runQuery(
+      { op: 'select', table: 'profiles', order: [{ c: col, asc: true }] },
+      'u1',
+    );
+    assert.ok(r2.error, `${col} 排序应被拒`);
+  }
+});
+await check('数组 insert 收口：messages 拒绝、空数组为 no-op、超限拒绝', async () => {
+  const bad = await runQuery(
+    { op: 'insert', table: 'messages', values: [{ conversation_id: 'c1', content: 'x' }] },
+    'u1',
+  );
+  assert.ok(bad.error);
+  const empty = await runQuery(
+    { op: 'insert', table: 'message_deletes', values: [], count: 'exact' },
+    'u1',
+  );
+  assert.equal(empty.error, null);
+  assert.equal(empty.count, 0);
+  const over = await runQuery(
+    {
+      op: 'insert', table: 'message_deletes',
+      values: Array.from({ length: 501 }, (_, i) => ({ message_id: `m${i}` })),
+    },
+    'u1',
+  );
+  assert.ok(over.error);
 });
 
 console.log('认证限流');
@@ -728,6 +775,23 @@ await check('scrypt 截断/脏哈希 → false（不把短摘要当有效）', a
   assert.equal(await verifyPassword('x', 'scrypt$zz$yy'), false);
 });
 
+
+console.log('edge 500 收口（源码守卫）');
+await check('edge/routes.ts 所有 500 只回 internal_error+requestId，不回 error.message', () => {
+  const src = readFileSync(new URL('../src/edge/routes.ts', import.meta.url), 'utf8');
+  const lines500 = src.split('\n').filter((l) => l.includes('code(500)'));
+  assert.ok(lines500.length >= 4, `应至少 4 处 500，实际 ${lines500.length}`);
+  for (const l of lines500) {
+    assert.ok(l.includes("error: 'internal_error'") && l.includes('requestId'), l);
+    assert.ok(!l.includes('.message'), l);
+  }
+});
+await check('publicUser 暴露 has_password 布尔且不外泄 password_hash', () => {
+  const src = readFileSync(new URL('../src/auth/router.ts', import.meta.url), 'utf8');
+  assert.ok(src.includes('has_password: !!p.password_hash'));
+  const m = /function publicUser[\s\S]*?\n}/.exec(src);
+  assert.ok(m && !/password_hash:/.test(m[0].replace('has_password: !!p.password_hash', '')));
+});
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

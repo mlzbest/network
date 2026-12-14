@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 「零成本」语音转文字通道：借用**微信同声传译插件**（WechatSI）的录音识别能力。
@@ -63,7 +63,7 @@ export function getSiManager(): SiRecordRecognitionManager | null {
     const m = typeof plugin?.getRecordRecognitionManager === 'function' ? plugin.getRecordRecognitionManager() : null;
     if (!m || typeof m.start !== 'function' || typeof m.onStop !== 'function') {
       if (!unavailableLogged) {
-        console.warn('[asr-wechat] ⚠️ 插件已加载但拿不到识别管理器');
+        logWarn('[asr-wechat] ⚠️ 插件已加载但拿不到识别管理器');
         unavailableLogged = true;
       }
       return null;
@@ -72,7 +72,7 @@ export function getSiManager(): SiRecordRecognitionManager | null {
     return manager;
   } catch (e) {
     if (!unavailableLogged) {
-      console.warn('[asr-wechat] ⚠️ 同声传译插件不可用（未在后台添加插件 / 个人主体不支持 / 未配 APPID），本端将不做免密识别:', e);
+      logWarn('[asr-wechat] ⚠️ 同声传译插件不可用（未在后台添加插件 / 个人主体不支持 / 未配 APPID），本端将不做免密识别:', e);
       unavailableLogged = true;
     }
     return null;
@@ -116,7 +116,7 @@ export function startWechatAsr(recorder?: Taro.RecorderManager): WechatAsrSessio
         try {
           m.stop();
         } catch (e) {
-          console.warn('[asr-wechat] ⚠️ 停止识别异常（忽略）:', e);
+          logWarn('[asr-wechat] ⚠️ 停止识别异常（忽略）:', e);
         }
       }
       // 注意：插件 onStop 是异步的，这里通常还拿不到最终值。
@@ -141,7 +141,7 @@ export function startWechatAsr(recorder?: Taro.RecorderManager): WechatAsrSessio
   });
 
   m.onError((res) => {
-    console.warn('[asr-wechat] ⚠️ 插件识别报错（不影响录音发送）:', res?.msg || res?.errMsg, 'retcode=', res?.retcode);
+    logWarn('[asr-wechat] ⚠️ 插件识别报错（不影响录音发送）:', res?.msg || res?.errMsg, 'retcode=', res?.retcode);
   });
 
   if (recorder) {
@@ -161,7 +161,7 @@ export function startWechatAsr(recorder?: Taro.RecorderManager): WechatAsrSessio
     m.start({ lang: RECOGNIZE_LANG, duration: MAX_RECOGNIZE_MS });
     logDbg('[asr-wechat] 🎙️ 同声传译识别已启动');
   } catch (e) {
-    console.warn('[asr-wechat] ⚠️ 启动识别失败（降级为不识别）:', e);
+    logWarn('[asr-wechat] ⚠️ 启动识别失败（降级为不识别）:', e);
     return null;
   }
 

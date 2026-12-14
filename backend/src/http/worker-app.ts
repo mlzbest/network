@@ -223,9 +223,12 @@ class MiniApp {
       // Fastify 语义：async handler 直接返回对象等价于 reply.send(对象)。
       if (!reply.sent && returned !== undefined) reply.send(returned);
     } catch (err) {
+      // 500 只回 internal_error + requestId，细节只进日志：
+      // err.message 可能含 SQL/连接串/上游响应，绝不回给客户端。
+      const requestId = crypto.randomUUID();
       const message = err instanceof Error ? err.message : String(err);
-      console.error('[worker-app] handler error:', message);
-      reply.code(500).send({ error: 'internal_error', message: message.slice(0, 300) });
+      console.error(`[worker-app] handler error requestId=${requestId}:`, message);
+      reply.code(500).send({ error: 'internal_error', requestId });
     }
 
     const payload = serializeBody(reply);

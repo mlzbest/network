@@ -21,6 +21,7 @@
     "test:mail": "pnpm build && node scripts/test-mail.mjs",
     "test:r2:live": "pnpm build && node scripts/smoke-r2-live.mjs",
     "test:r2:live:prepare": "pnpm build && node scripts/prepare-r2-live.mjs",
+    "test:ci-e2e": "bash scripts/ci-e2e.sh",
     "test:e2e": "node scripts/smoke.mjs && node scripts/e2e-adapter.mjs"
   },
   "dependencies": {

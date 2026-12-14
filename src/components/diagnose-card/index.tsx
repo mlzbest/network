@@ -22,15 +22,15 @@ const STATUS_LABEL: Record<ItemStatus, string> = {
 function badgeStyle(status: ItemStatus): { backgroundColor: string; color: string } {
   switch (status) {
     case 'pass':
-      return { backgroundColor: 'var(--success-soft, rgba(22, 163, 74, 0.12))', color: 'var(--success, #16a34a)' };
+      return { backgroundColor: 'var(--success-soft, rgba(21, 128, 61, 0.08))', color: 'var(--success, #15803d)' };
     case 'warn':
-      return { backgroundColor: 'var(--warning-soft, rgba(217, 119, 6, 0.12))', color: 'var(--warning, #d97706)' };
+      return { backgroundColor: 'var(--warning-soft, rgba(180, 83, 9, 0.08))', color: 'var(--warning, #b45309)' };
     case 'fail':
-      return { backgroundColor: 'var(--destructive-soft, rgba(220, 38, 38, 0.12))', color: 'var(--destructive, #dc2626)' };
+      return { backgroundColor: 'var(--destructive-soft, rgba(220, 38, 38, 0.08))', color: 'var(--destructive, #dc2626)' };
     case 'unsupported':
       return { backgroundColor: 'var(--muted, #f1f5f9)', color: 'var(--muted-foreground, #64748b)' };
     default:
-      return { backgroundColor: 'var(--primary-soft, rgba(14, 165, 233, 0.12))', color: 'var(--primary, #0ea5e9)' };
+      return { backgroundColor: 'var(--primary-soft, rgba(3, 105, 161, 0.08))', color: 'var(--primary, #0369a1)' };
   }
 }
 
@@ -68,18 +68,19 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
         <View className="flex flex-col flex-1">
           <View className="flex flex-row items-center">
             <Text className="text-foreground text-sm font-medium">{meta.title}</Text>
-            <View className="ml-2 px-2 py-1 rounded" style={{ backgroundColor: badge.backgroundColor }}>
+            <View className="ml-2 px-2 py-1 rounded flex flex-row items-center" style={{ backgroundColor: badge.backgroundColor }}>
+              {loading && <View className="i-lucide-loader-2 w-3 h-3 animate-spin mr-1" style={{ color: badge.color }} />}
               <Text className="text-xs font-medium" style={{ color: badge.color }}>
                 {STATUS_LABEL[status]}
               </Text>
             </View>
           </View>
-          <Text className="text-muted-foreground text-xs mt-1">{meta.command}</Text>
+          <Text className="text-muted-foreground text-xs mt-1 break-all">{meta.command}</Text>
         </View>
         <View className="flex flex-row items-center">
           {!loading && result && (
             <View
-              className="px-3 py-2 rounded-md mr-2 bg-primary-soft"
+              className="px-3 py-3 rounded-md mr-1 bg-primary-soft active:opacity-60"
               onClick={(e) => {
                 e.stopPropagation();
                 onRetry();
@@ -89,9 +90,13 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
             </View>
           )}
           {result && Object.keys(result.detail).length > 0 && (
-            <Text className="text-muted-foreground text-xs" onClick={() => setExpanded(!expanded)}>
-              {expanded ? '收起 ▲' : '明细 ▼'}
-            </Text>
+            <View
+              className="flex flex-row items-center px-2 py-3 -mr-2 active:opacity-60"
+              onClick={() => setExpanded(!expanded)}
+            >
+              <Text className="text-muted-foreground text-xs">{expanded ? '收起' : '明细'}</Text>
+              <View className={`i-lucide-chevron-down w-4 h-4 text-muted-foreground ${expanded ? 'rotate-180' : ''}`} />
+            </View>
           )}
         </View>
       </View>

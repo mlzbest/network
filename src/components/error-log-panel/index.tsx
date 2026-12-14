@@ -85,7 +85,7 @@ export default function ErrorLogPanel({ onToggle }: { onToggle?: () => void }) {
 
   return (
     <View className="w-full bg-card border border-border rounded-lg px-4 py-3 mt-4">
-      <View className="flex flex-row items-center justify-between" onClick={toggle}>
+      <View className="flex flex-row items-center justify-between py-3 -my-2 active:opacity-60" onClick={toggle}>
         <View className="flex flex-row items-center flex-1 min-w-0">
           <View className="i-lucide-bug w-4 h-4 text-muted-foreground shrink-0" />
           <Text className="text-xs text-muted-foreground ml-2 leading-none">
@@ -123,7 +123,7 @@ export default function ErrorLogPanel({ onToggle }: { onToggle?: () => void }) {
               <Text selectable className="block text-xs text-muted-foreground mt-1 leading-relaxed">
                 {entry.message}
               </Text>
-              <View onClick={() => handleCopy(entry)} className="active:opacity-60 mt-2 self-start">
+              <View onClick={() => handleCopy(entry)} className="active:opacity-60 mt-1 py-3 self-start">
                 <Text className="text-primary text-xs leading-none">复制详情</Text>
               </View>
             </View>
@@ -132,7 +132,7 @@ export default function ErrorLogPanel({ onToggle }: { onToggle?: () => void }) {
       )}
 
       {expanded && entries.length > 0 && (
-        <View onClick={handleClear} className="active:opacity-60 mt-3 flex flex-row items-center justify-center">
+        <View onClick={handleClear} className="active:opacity-60 mt-1 py-3 flex flex-row items-center justify-center">
           <Text className="text-destructive text-xs leading-none">清空记录</Text>
         </View>
       )}

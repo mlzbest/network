@@ -62,6 +62,8 @@ interface ProfileRow {
   email: string | null;
   recovery_token_hash: string | null;
   recovery_sent_at: string | null;
+  /** 仅 wx-mp-login 查询带出，用于回 has_password 布尔（不外泄哈希） */
+  password_hash?: string | null;
 }
 
 // ─── 找回密码：发送验证码 ─────────────────────────────────────────────────────
@@ -372,7 +374,7 @@ export async function edgeRouter(app: FastifyInstance) {
       return reply.code(result.status).send(result.body);
     } catch (error: any) {
       console.error(`[set-account-email] failed ${requestId}:`, error?.message ?? String(error));
-      return reply.code(500).send({ error: `修改邮箱失败: ${error?.message || '未知错误'}` });
+      return reply.code(500).send({ error: 'internal_error', requestId });
     }
   });
 
@@ -424,7 +426,7 @@ export async function edgeRouter(app: FastifyInstance) {
 
       // 2) 按 openid 找账号；没有则建（email 用 {openid}@wx.local 占位，与原体系一致）
       const { rows } = await query<ProfileRow>(
-        'SELECT id, username, email, recovery_token_hash, recovery_sent_at FROM profiles WHERE openid = ? LIMIT 1',
+        'SELECT id, username, email, recovery_token_hash, recovery_sent_at, password_hash FROM profiles WHERE openid = ? LIMIT 1',
         [openid],
       );
       let profile = rows[0];
@@ -442,6 +444,7 @@ export async function edgeRouter(app: FastifyInstance) {
           email,
           recovery_token_hash: null,
           recovery_sent_at: null,
+          password_hash: null,
         };
       } else if (unionid && !profile.email?.includes('@wx.local')) {
         // 已有账号补充 unionid（非必须）
@@ -457,7 +460,7 @@ export async function edgeRouter(app: FastifyInstance) {
         session: {
           access_token: token,
           token_type: 'bearer',
-          user: { id: profile.id, email: profile.email, username: profile.username },
+          user: { id: profile.id, email: profile.email, username: profile.username, has_password: !!profile.password_hash },
         },
         user_id: profile.id,
         openid,
@@ -465,7 +468,7 @@ export async function edgeRouter(app: FastifyInstance) {
       });
     } catch (error: any) {
       console.error(`[wx-mp-login] failed ${requestId}:`, error?.message ?? String(error));
-      return reply.code(500).send({ error: error?.message || 'Unknown error' });
+      return reply.code(500).send({ error: 'internal_error', requestId });
     }
   });
 
@@ -540,7 +543,7 @@ export async function edgeRouter(app: FastifyInstance) {
       return reply.send(result);
     } catch (error: any) {
       console.error(`[net-diagnose] failed ${requestId}:`, error?.message ?? String(error));
-      return reply.code(500).send({ error: error?.message || 'Unknown error' });
+      return reply.code(500).send({ error: 'internal_error', requestId });
     }
   });
 
@@ -581,7 +584,7 @@ export async function edgeRouter(app: FastifyInstance) {
       return reply.code(result.status).send(result.body);
     } catch (error: any) {
       console.error(`[ai-chat] failed ${requestId}:`, error?.message ?? String(error));
-      return reply.code(500).send({ error: error?.message || 'Unknown error' });
+      return reply.code(500).send({ error: 'internal_error', requestId });
     }
   });
 }

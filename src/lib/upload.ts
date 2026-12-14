@@ -1,7 +1,7 @@
 import Taro from "@tarojs/taro"
 import { supabase } from "@/supabase/client"
 import { abortResizeBatch, resizeImageByCanvas, resizeImagesByCanvas } from "./image-resizer"
-import { logDbg } from './logger';
+import { logDbg, logWarn, logErr } from './logger';
 
 /**
  * MIME type mappings for common file extensions
@@ -174,7 +174,7 @@ export async function uploadToSupabase(
       .from(bucket)
       .upload(storageName, arrayBuffer, { contentType, upsert: false })
     if (error) {
-      console.error('[upload] ❌ storage.upload 失败:', error);
+      logErr('[upload] ❌ storage.upload 失败:', error);
       const msg = (error as any)?.message || (error as any)?.errMsg || '上传失败'
       return { success: false, error: String(msg) }
     }
@@ -183,7 +183,7 @@ export async function uploadToSupabase(
     logDbg(`[upload] ✅ 上传成功 bucket=${bucket} path=${path}`);
     return { success: true, data: { path } }
   } catch (error: any) {
-    console.error('Upload error:', error)
+    logErr('Upload error:', error)
     return {
       success: false,
       error: error.message || error.errMsg || 'Upload failed',
@@ -273,7 +273,7 @@ export async function compressImageFile(
       URL.revokeObjectURL(url)
     }
   } catch (e) {
-    console.warn('[upload] 压缩异常，回退原图:', e)
+    logWarn('[upload] 压缩异常，回退原图:', e)
     return file
   }
 }
@@ -367,7 +367,7 @@ function finalizeCompressedMp(
   index: number,
 ): MiniProgramFileInput {
   if (!result?.ok || !result.tempFilePath) {
-    console.warn(`[upload] ⚠️ 第 ${index + 1} 张压缩失败，回退原图:`, result?.error)
+    logWarn(`[upload] ⚠️ 第 ${index + 1} 张压缩失败，回退原图:`, result?.error)
     return original
   }
   const outPath = result.tempFilePath
@@ -404,7 +404,7 @@ export async function compressAndUploadAvatar(
     ? ((compressed as MiniProgramFileInput).size || (await statMpSize((compressed as MiniProgramFileInput).tempFilePath)))
     : (compressed as File).size;
   if (!after || (before && after >= before * COMPRESS_NOOP_RATIO)) {
-    console.error(`[upload] ❌ 头像压缩未生效（${before} → ${after}），拒绝上传原图`)
+    logErr(`[upload] ❌ 头像压缩未生效（${before} → ${after}），拒绝上传原图`)
     throw new Error('头像压缩未生效，请重新选择一张较小的图片或稍后重试')
   }
   const path = `av400-${generateFileName('jpg')}`
@@ -495,10 +495,10 @@ export async function selectMediaFiles(
       return []
     }
     if (isPrivacyNotDeclaredError(errMsg)) {
-      console.warn('[upload] ⛔ chooseMedia 被微信隐私声明拦截（api scope 未在《用户隐私保护指引》中声明）:', errMsg)
+      logWarn('[upload] ⛔ chooseMedia 被微信隐私声明拦截（api scope 未在《用户隐私保护指引》中声明）:', errMsg)
       return []
     }
-    console.warn('[upload] ⚠️ chooseMedia 失败:', errMsg, error)
+    logWarn('[upload] ⚠️ chooseMedia 失败:', errMsg, error)
     return []
   }
 }
@@ -574,14 +574,14 @@ export async function selectMessageFile(
       logDbg('[upload] 用户取消选择文件:', errMsg)
       return null
     }
-    console.warn('[upload] ⚠️ chooseMessageFile 失败:', errMsg, error)
+    logWarn('[upload] ⚠️ chooseMessageFile 失败:', errMsg, error)
     // 失败必须让调用方区分「取消」与「出错」：旧版一律 return null，页面把它当取消静默返回，
     // 用户只看到「点了没反应」。这里抛错，由 handleSelectFile 的 catch 弹 toast。
     // ⛔ 隐私未声明是**平台配置问题**（app.config.ts requiredPrivateInfos + 公众平台《用户
     // 隐私保护指引》两处必须一致），不是网络错误：直接甩英文 errMsg 用户完全看不懂，
     // 所以换成中文语义文案，原始串留在上面的 warn 日志里供排查。
     if (isPrivacyNotDeclaredError(errMsg)) {
-      console.warn('[upload] ⛔ 判定为微信隐私接口未声明，抛出中文引导文案')
+      logWarn('[upload] ⛔ 判定为微信隐私接口未声明，抛出中文引导文案')
       throw new Error('小程序未在《用户隐私保护指引》中声明「从聊天记录选择文件」，请在微信公众平台开通后重试')
     }
     throw new Error(errMsg || '打开文件选择器失败')

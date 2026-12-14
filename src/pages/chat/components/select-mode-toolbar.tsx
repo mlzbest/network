@@ -30,9 +30,9 @@ export default function SelectModeToolbar({
         </View>
         <View
           onClick={onDeleteSelected}
-          className={`px-6 py-3 rounded-lg ${selectedCount > 0 ? 'bg-destructive' : 'bg-muted'}`}
+          className={`px-6 py-3 rounded-lg ${selectedCount > 0 ? 'bg-destructive' : 'bg-muted active:opacity-60'}`}
         >
-          <Text className={`text-base font-medium ${selectedCount > 0 ? 'text-white' : 'text-muted-foreground'}`}>删除</Text>
+          <Text className={`text-base font-medium ${selectedCount > 0 ? 'text-destructive-foreground' : 'text-muted-foreground'}`}>删除</Text>
         </View>
         <View
           onClick={onExit}

@@ -18,7 +18,7 @@ import { clearPresenceQueue } from '@/lib/presence-queue';
 import { isInMediaPickerGrace, isInNativePreviewGrace } from '@/lib/shield-state';
 import { patchRealtimeSocket } from '@/lib/realtime-socket-patch';
 import { recordError } from '@/lib/error-log';
-import { logDbg, logErr } from '@/lib/logger';
+import { logDbg, logErr, logWarn } from '@/lib/logger';
 import { Preset } from './presets';
 
 // ⚠️ 必须在模块顶层立即安装（不能只放在 useLaunch 里）：
@@ -66,9 +66,31 @@ const App = ({ children }: PropsWithChildren) => {
   // 构建版本探针 + 冷启动预热：日志顺序即诊断依据
   // 🚀 有 → dist 是最新的；🔥 有 → store 模块确实在 App 阶段执行了。
   useLaunch(() => {
+    // ===== 小程序更新管理器（仅微信端）=====
+    // 新版本下载完成即弹窗提示重启，避免用户长期停在旧版（正式版强制更新之外的自助升级通道）。
+    try {
+      if (Taro.getEnv() === Taro.ENV_TYPE.WEAPP && typeof Taro.getUpdateManager === 'function') {
+        const updateManager = Taro.getUpdateManager();
+        updateManager.onUpdateReady(() => {
+          Taro.showModal({
+            title: '发现新版本',
+            content: '新版本已下载完成，重启后即可使用。',
+            confirmText: '立即重启',
+            cancelText: '稍后',
+          }).then((res) => {
+            if (res.confirm) updateManager.applyUpdate();
+          }).catch(() => {});
+        });
+        updateManager.onUpdateFailed(() => {
+          logDbg('[app] ⬆️ 新版本下载失败，下次冷启动再试');
+        });
+      }
+    } catch (e) {
+      logDbg('[app] ⬆️ 更新管理器注册失败（忽略）:', e);
+    }
     const uid = warmupAuthStore();
     const cached = warmupProfilesStore();
-    console.log(
+    logDbg(
       `[app] 🚀 onLaunch 构建版本: 2026-09-27-C（page-guard 接管计时）过渡user=${uid ? '有' : '无'} / 缓存资料=${cached} 份`,
     );
     // ===== 轻量心跳（在线状态推断的写入侧）=====
@@ -91,13 +113,13 @@ const App = ({ children }: PropsWithChildren) => {
         }
         void recordHeartbeat(cur.user.id);
       }, 45_000);
-      console.log('[app] 💓 心跳定时器已启动(45s)');
+      logDbg('[app] 💓 心跳定时器已启动(45s)');
     };
     const stopHeartbeat = () => {
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
-        console.log('[app] 💤 心跳定时器已停止');
+        logDbg('[app] 💤 心跳定时器已停止');
       }
     };
     // auth 真值到达（bootstrapped→false 且有 user）即启动；登出即停
@@ -194,7 +216,7 @@ const App = ({ children }: PropsWithChildren) => {
           if (status === 'SUBSCRIBED') {
             logDbg('[app] ✅ 全局 messages Realtime 订阅已建立');
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            console.warn(`[app] ⚠️ 全局 messages Realtime 订阅异常: ${status}`);
+            logWarn(`[app] ⚠️ 全局 messages Realtime 订阅异常: ${status}`);
           }
         });
     };
@@ -287,7 +309,7 @@ const App = ({ children }: PropsWithChildren) => {
     // 区分「切后台导致的 hide」（保留 120 秒起点，回前台补判）与
     // 「导航离开导致的 hide」（作废旧起点，新页全新起表）。
     Taro.onAppHide(() => {
-      console.log('[app] 🌙 onAppHide — 通知 page-guard 记录切后台时刻 + 停心跳 + 上报不在当前');
+      logDbg('[app] 🌙 onAppHide — 通知 page-guard 记录切后台时刻 + 停心跳 + 上报不在当前');
       noteBackground();
       stopHeartbeat();
       // 切入微信后台 = 「不在当前」。页面级 didHide 也会写 away，两者同值不冲突；
@@ -296,7 +318,7 @@ const App = ({ children }: PropsWithChildren) => {
       // 用户其实仍停留在聊天页内活动——此时写 away 会让对方看到假的「不在当前」
       // （用户实测报过）。shield-state 的两套豁免计数正是为此而生，presence 必须共用。
       if (isInNativePreviewGrace() || isInMediaPickerGrace()) {
-        console.log('[presence] 🛡 onAppHide 命中系统面板/原生预览豁免，跳过 away 上报');
+        logDbg('[presence] 🛡 onAppHide 命中系统面板/原生预览豁免，跳过 away 上报');
         return;
       }
       reportPresence('away');

@@ -2,6 +2,7 @@ import { Canvas, View } from '@tarojs/components';
 import Taro, { useLoad } from '@tarojs/taro';
 import { claimResizeBatch, isResizeBatchAborted, putResizeItemResult, RESIZER_CANVAS_ID } from '@/lib/image-resizer';
 import ErrorBoundary from '@/components/error-boundary';
+import { logDbg, logWarn, logErr } from '@/lib/logger';
 
 /**
  * 离屏 canvas 宿主页：仅服务于图片压缩（canvasToTempFilePath 只能在页面内使用）。
@@ -16,11 +17,11 @@ export default function CanvasHostPage() {
     const batch = claimResizeBatch();
     if (!batch) {
       // 无待处理批次，或这一批已被上一层宿主页认领（调用方补拉的重复页面层）→ 直接退出
-      console.warn('[canvas-host] ⚠️ 无可认领的压缩批次，直接返回');
+      logWarn('[canvas-host] ⚠️ 无可认领的压缩批次，直接返回');
       Taro.navigateBack().catch(() => undefined);
       return;
     }
-    console.log(`[canvas-host] 🎨 认领批次 ${batch.length} 张`);
+    logDbg(`[canvas-host] 🎨 认领批次 ${batch.length} 张`);
 
     const query = Taro.createSelectorQuery();
     query
@@ -29,7 +30,7 @@ export default function CanvasHostPage() {
       .exec((res: any[]) => {
         const canvas = res?.[0]?.node;
         if (!canvas) {
-          console.error('[canvas-host] ❌ 拿不到 canvas 节点');
+          logErr('[canvas-host] ❌ 拿不到 canvas 节点');
           batch.forEach((t) => putResizeItemResult(t.id, { ok: false, error: 'canvas 节点获取失败' }));
           Taro.navigateBack().catch(() => undefined);
           return;
@@ -68,21 +69,21 @@ export default function CanvasHostPage() {
                   fileType: 'jpg',
                   quality: task.quality,
                   success: (r) => {
-                    console.log(`[canvas-host] ✅ ${task.id} 导出成功`);
+                    logDbg(`[canvas-host] ✅ ${task.id} 导出成功`);
                     finish({ ok: true, tempFilePath: r.tempFilePath });
                   },
                   fail: (e: any) => {
-                    console.error('[canvas-host] ❌ canvasToTempFilePath 失败:', e?.errMsg || e);
+                    logErr('[canvas-host] ❌ canvasToTempFilePath 失败:', e?.errMsg || e);
                     finish({ ok: false, error: e?.errMsg || 'canvasToTempFilePath 失败' });
                   },
                 } as any);
               } catch (e) {
-                console.error('[canvas-host] ❌ 绘制异常:', e);
+                logErr('[canvas-host] ❌ 绘制异常:', e);
                 finish({ ok: false, error: String(e) });
               }
             };
             img.onerror = (e: any) => {
-              console.error('[canvas-host] ❌ 图片加载失败:', e?.errMsg || e);
+              logErr('[canvas-host] ❌ 图片加载失败:', e?.errMsg || e);
               finish({ ok: false, error: '图片加载失败' });
             };
             img.src = task.src;
@@ -96,13 +97,13 @@ export default function CanvasHostPage() {
             // 【取消】每张开始前检查中止标记：调用方取消后立刻收摊返回，
             // 不做剩余图片（已完成的不撤回，宿主页退出即释放 canvas）。
             if (isResizeBatchAborted(mark)) {
-              console.warn(`[canvas-host] 🛑 批次已取消，跳过剩余 ${batch.length - handled} 张`);
+              logWarn(`[canvas-host] 🛑 批次已取消，跳过剩余 ${batch.length - handled} 张`);
               break;
             }
             await processOne(task);
             handled += 1;
           }
-          console.log(`[canvas-host] 🏁 批次结束 ${handled}/${batch.length} 张，返回上一页`);
+          logDbg(`[canvas-host] 🏁 批次结束 ${handled}/${batch.length} 张，返回上一页`);
           Taro.navigateBack().catch(() => undefined);
         })();
       });

@@ -92,6 +92,25 @@ const schema = z
     PROBE_17CE_TOKEN: z.string().optional(),
   })
   .superRefine((val, ctx) => {
+    // URL 格式校验与存储驱动无关，必须无条件跑：此前非 r2 时在函数头
+    // 直接 return，RESEND_API_URL / RECOVERY_MAIL_API_URL 写错要到
+    // 发信时才以难懂的 fetch 错误暴露。
+    for (const [name, value] of [
+      ['R2_PUBLIC_URL', val.R2_PUBLIC_URL],
+      ['R2_ENDPOINT', val.R2_ENDPOINT],
+      ['RESEND_API_URL', val.RESEND_API_URL],
+      ['RECOVERY_MAIL_API_URL', val.RECOVERY_MAIL_API_URL],
+      ['PUBLIC_BASE_URL', val.PUBLIC_BASE_URL],
+      ['ASR_BASE_URL', val.ASR_BASE_URL],
+    ] as const) {
+      if (value && !/^https?:\/\//i.test(value)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name],
+          message: `${name} 必须是完整 http(s) URL`,
+        });
+      }
+    }
     if (val.STORAGE_DRIVER !== 'r2') return;
     const required = [
       'R2_ACCOUNT_ID',
@@ -105,32 +124,6 @@ const schema = z
           code: z.ZodIssueCode.custom,
           path: [name],
           message: `STORAGE_DRIVER=r2 时 ${name} 必填`,
-        });
-      }
-    }
-    if (val.R2_PUBLIC_URL && !/^https?:\/\//i.test(val.R2_PUBLIC_URL)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['R2_PUBLIC_URL'],
-        message: 'R2_PUBLIC_URL 必须是完整 http(s) URL',
-      });
-    }
-    if (val.R2_ENDPOINT && !/^https?:\/\//i.test(val.R2_ENDPOINT)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['R2_ENDPOINT'],
-        message: 'R2_ENDPOINT 必须是完整 http(s) URL',
-      });
-    }
-    for (const [name, value] of [
-      ['RESEND_API_URL', val.RESEND_API_URL],
-      ['RECOVERY_MAIL_API_URL', val.RECOVERY_MAIL_API_URL],
-    ] as const) {
-      if (value && !/^https?:\/\//i.test(value)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [name],
-          message: `${name} 必须是完整 http(s) URL`,
         });
       }
     }

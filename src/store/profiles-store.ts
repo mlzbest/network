@@ -6,7 +6,7 @@ import { loadProfileCache, persistProfileCache, clearProfileCache } from '@/lib/
 import { sanitizeProfileRow } from '@/lib/profile-sanitize';
 import { resolveMediaUrl } from '@/lib/signed-media';
 import { useAuthStore } from './auth-store';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn } from '../lib/logger';
 
 /**
  * 全局用户资料 store：唯一一份「id → 资料」内存映射，底层以本地缓存为初始数据源。
@@ -80,7 +80,7 @@ function preloadAvatarResolved(url: string, rawUrl: string): void {
       logDbg(`[profiles-store] 🖼️ 头像预热成功: ${url.slice(0, 50)}`);
     };
     img.onerror = () => {
-      console.warn(`[profiles-store] ⚠️ 头像预热失败（渲染时再试）: ${url.slice(0, 50)}`);
+      logWarn(`[profiles-store] ⚠️ 头像预热失败（渲染时再试）: ${url.slice(0, 50)}`);
     };
     img.src = url;
   } catch {
@@ -123,7 +123,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => ({
         get().upsert(list);
         logDbg(`[profiles-store] ✅ 补拉完成 ${list.length} 份，总耗时 ${Date.now() - t0}ms`);
       } catch (e) {
-        console.warn('[profiles-store] 批量拉取资料失败，头像昵称降级显示:', e);
+        logWarn('[profiles-store] 批量拉取资料失败，头像昵称降级显示:', e);
       } finally {
         inflight.delete(key);
       }
@@ -146,7 +146,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => ({
         get().upsert(list);
         logDbg(`[profiles-store] 🔄 强制刷新 ${list.length}/${uniq.length} 份资料`);
       } catch (e) {
-        console.warn('[profiles-store] 强制刷新资料失败:', e);
+        logWarn('[profiles-store] 强制刷新资料失败:', e);
       } finally {
         refreshInflight.delete(key);
       }
@@ -268,10 +268,10 @@ try {
       if (status === 'SUBSCRIBED') {
         logDbg('[profiles-store] ✅ profiles 全局 Realtime 订阅已建立');
       } else if (status === 'CHANNEL_ERROR') {
-        console.warn('[profiles-store] ⚠️ profiles Realtime 订阅失败，降级为轮询模式');
+        logWarn('[profiles-store] ⚠️ profiles Realtime 订阅失败，降级为轮询模式');
       }
     });
 } catch (e) {
   // supabase client 未初始化时的兜底（理论上不会发生，因为本模块在 app.tsx 之后加载）
-  console.warn('[profiles-store] ⚠️ 无法建立 profiles Realtime 订阅:', e);
+  logWarn('[profiles-store] ⚠️ 无法建立 profiles Realtime 订阅:', e);
 }

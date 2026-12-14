@@ -1,7 +1,7 @@
 import Taro from '@tarojs/taro';
 import { useEffect, useState } from 'react';
 import { isSelfhost, supabase, supabaseUrl } from '@/supabase/client';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 媒体签名 URL 前端解析层（selfhost 路径，开关默认关）。
@@ -115,7 +115,7 @@ async function flushBatch(): Promise<void> {
     }
     logDbg(`[signed-media] 🔏 批量换签名 ${items.length} 项`);
   } catch (e) {
-    console.warn('[signed-media] ⚠️ 换签名失败，回落原公开 URL（enforce 模式下将 403）:', e);
+    logWarn('[signed-media] ⚠️ 换签名失败，回落原公开 URL（enforce 模式下将 403）:', e);
   }
   for (const [k, list] of uniq) {
     const hit = cache.get(k);

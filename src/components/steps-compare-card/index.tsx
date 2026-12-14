@@ -5,7 +5,7 @@ import * as stepsApi from '@/api/steps';
 import type { StepPoint } from '@/api/steps';
 import { useAuthStore } from '@/store/auth-store';
 import { useMessagesStore } from '@/store/messages-store';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn } from '@/lib/logger';
 
 /**
  * 「每天运动步数对比」卡片（聊天详情页内嵌版）。
@@ -190,7 +190,7 @@ export default function StepsCompareCard(props: {
         setSnap({ mine: r.mine, peer: r.peer, peerAllowed: r.peerAllowed, peerLastDay: r.peerLastDay });
         logDbg(`[steps-card] 📊 首屏读取：本人${r.mine.length}天 / 对方${r.peer.length}天 / 允许对比=${r.peerAllowed} / 对方最近同步=${r.peerLastDay || '从未'} `);
       } catch (e) {
-        console.warn('[steps-card] ⚠️ 首屏读取步数失败:', e);
+        logWarn('[steps-card] ⚠️ 首屏读取步数失败:', e);
         if (alive) setError((e as Error).message || '步数数据读取失败');
       } finally {
         if (alive) setLoading(false);
@@ -211,7 +211,7 @@ export default function StepsCompareCard(props: {
       const r = await stepsApi.fetchStepsCompare(peerId, d);
       setSnap({ mine: r.mine, peer: r.peer, peerAllowed: r.peerAllowed, peerLastDay: r.peerLastDay });
     } catch (e) {
-      console.warn('[steps-card] ⚠️ 切换天数后查询失败:', e);
+      logWarn('[steps-card] ⚠️ 切换天数后查询失败:', e);
       setError((e as Error).message || '查询失败');
     }
   };
@@ -229,13 +229,14 @@ export default function StepsCompareCard(props: {
       Taro.showToast({ title: `今日 ${r.today} 步`, icon: 'none' });
     } catch (e) {
       const msg = (e as Error).message || '步数同步失败';
-      console.warn('[steps-card] ⚠️ 同步失败:', msg);
+      logWarn('[steps-card] ⚠️ 同步失败:', msg);
       setError(msg);
       if (/隐私保护指引/.test(msg)) {
+        // 管理员提示仅进日志：公众平台隐私指引需声明「微信运动步数」
+        logWarn('[steps-card] 管理员请检查公众平台隐私指引是否声明「微信运动步数」');
         Taro.showModal({
-          title: '微信隐私权限未开通',
-          content:
-            '小程序尚未在微信公众平台《用户隐私保护指引》中声明「微信运动步数」这项信息，微信因此拦截了读取。请前往：微信公众平台 → 设置 → 服务内容声明 → 用户隐私保护指引 → 添加信息类型「微信运动步数」并填写用途，保存后重新生成预览码即可。此项只能在后台开通，代码无法绕过。',
+          title: '暂时无法读取步数',
+          content: '微信尚未允许本小程序读取微信运动步数。请在微信设置中确认已开启微信运动并授权后重试；若仍不行，请稍后再试或联系管理员。',
           confirmText: '知道了',
           showCancel: false,
         });
@@ -274,7 +275,7 @@ export default function StepsCompareCard(props: {
       Taro.showToast({ title: '已发送提醒', icon: 'success' });
     } catch (e) {
       const msg = (e as Error).message || '发送提醒失败';
-      console.warn('[steps-card] ⚠️ 发送提醒失败:', msg);
+      logWarn('[steps-card] ⚠️ 发送提醒失败:', msg);
       Taro.showToast({ title: msg, icon: 'none' });
     } finally {
       setReminding(false);
@@ -299,7 +300,7 @@ export default function StepsCompareCard(props: {
   return (
     <View className={bare ? 'w-full' : 'w-full bg-card border border-border rounded-lg px-4 py-3'}>
       {/* 摘要条：收起态也可见，点击整行展开/收起 */}
-      <View className="flex flex-row items-center justify-between" onClick={toggleExpanded}>
+      <View className="flex flex-row items-center justify-between py-3 -my-2 active:opacity-60" onClick={toggleExpanded}>
         <View className="flex flex-row items-center">
           <View className="i-lucide-footprints w-4 h-4 text-muted-foreground mr-2" />
           <Text className="text-xs text-muted-foreground leading-none">运动步数对比 · {taLabel}</Text>
@@ -325,14 +326,14 @@ export default function StepsCompareCard(props: {
             <View
               className={
                 syncing
-                  ? 'flex flex-row items-center opacity-60'
-                  : 'flex flex-row items-center active:opacity-70'
+                  ? 'flex flex-row items-center opacity-60 px-2 py-3 -my-2'
+                  : 'flex flex-row items-center active:opacity-70 px-2 py-3 -my-2'
               }
               onClick={handleSync}
             >
               {/* ⚠️ 图标类名必须字面量：动态拼接 Tailwind 扫不到、不会打包进 CSS（表现为空白） */}
               {syncing ? (
-                <View className="i-lucide-loader-2 w-4 h-4 text-primary mr-1" />
+                <View className="i-lucide-loader-2 w-4 h-4 text-primary mr-1 animate-spin" />
               ) : (
                 <View className="i-lucide-refresh-cw w-4 h-4 text-primary mr-1" />
               )}
@@ -345,10 +346,10 @@ export default function StepsCompareCard(props: {
             {RANGE_OPTIONS.map((o) => (
               <View
                 key={o.days}
-                className="px-3 py-2 rounded-md mr-2 active:opacity-80"
+                className="px-3 py-3 rounded-md mr-2 active:opacity-80"
                 style={
                   o.days === days
-                    ? { backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.12))' }
+                    ? { backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.08))' }
                     : { backgroundColor: 'var(--muted, #f1f5f9)' }
                 }
                 onClick={() => switchRange(o.days)}
@@ -370,7 +371,7 @@ export default function StepsCompareCard(props: {
 
           {!loading && error === '' && myTotal === 0 && peerTotal === 0 && (
             <Text className="block text-xs text-muted-foreground mt-3 leading-relaxed">
-              暂无步数记录。点右上角「同步今日」读取本机微信运动数据（需已在公众平台声明「微信运动步数」）。
+              暂无步数记录。点右上角「同步今日」读取本机微信运动数据。
             </Text>
           )}
 
@@ -457,14 +458,14 @@ export default function StepsCompareCard(props: {
                 <View
                   className={
                     reminding
-                      ? 'flex flex-row items-center justify-center mt-3 py-2 rounded-md opacity-60'
-                      : 'flex flex-row items-center justify-center mt-3 py-2 rounded-md active:opacity-70'
+                      ? 'flex flex-row items-center justify-center mt-3 py-3 rounded-md opacity-60'
+                      : 'flex flex-row items-center justify-center mt-3 py-3 rounded-md active:opacity-70'
                   }
-                  style={{ backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.12))' }}
+                  style={{ backgroundColor: 'var(--info-soft, rgba(37, 99, 235, 0.08))' }}
                   onClick={handleRemind}
                 >
                   {reminding ? (
-                    <View className="i-lucide-loader-2 w-4 h-4 text-primary mr-1" />
+                    <View className="i-lucide-loader-2 w-4 h-4 text-primary mr-1 animate-spin" />
                   ) : (
                     <View className="i-lucide-bell-ring w-4 h-4 text-primary mr-1" />
                   )}

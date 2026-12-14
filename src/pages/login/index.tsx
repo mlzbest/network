@@ -8,7 +8,6 @@ import { markSecretEntry } from '@/lib/secret-entry';
 import { reportLoginLocation } from '@/api/profiles';
 import { ForgotPasswordSheet } from '@/components/forgot-password-sheet';
 import { disarmShield, getArmedRoute, isShieldArmed } from '@/lib/shield-state';
-import { getWindowInfo } from '@/lib/system-info';
 import {
   abandonGuard,
   bumpGuard,
@@ -22,7 +21,11 @@ import {
   startGuard,
 } from '@/lib/page-guard';
 import ErrorBoundary from '@/components/error-boundary';
+import TopBar from '@/components/top-bar';
+import TermsSheet from '@/components/terms-sheet';
+import OfflineBar from '@/components/offline-bar';
 import { useThemeClass } from '@/store/theme-store';
+import { logDbg, logWarn } from '@/lib/logger';
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/login/index';
@@ -107,10 +110,10 @@ export default function LoginPage() {
   /** 所有「离开 login 页」出口的统一收口：只有最新代次实例才允许发起跳转 */
   const exitToPing = (tag: string) => {
     if (genRef.current !== getLatestGeneration()) {
-      console.log(`[login] 🛑 [GUARD_STALE] ${tag} 但本实例代次(${genRef.current})已过期, 忽略跳转`);
+      logDbg(`[login] 🛑 [GUARD_STALE] ${tag} 但本实例代次(${genRef.current})已过期, 忽略跳转`);
       return;
     }
-    console.log(`[login] 🚪 [${tag}] 废弃计时, reLaunch 回 ping 页`);
+    logDbg(`[login] 🚪 [${tag}] 废弃计时, reLaunch 回 ping 页`);
     abandonGuard();
     Taro.reLaunch({ url: '/pages/ping/index' });
   };
@@ -123,7 +126,7 @@ export default function LoginPage() {
     // 掉，导致「停在页面不操作也永不跳转」（本次 bug 根因）。
     const entry = resolveEntryMode(PAGE_ROUTE);
     if (entry.mode === 'stale') {
-      console.log(`[login] 👻 [GUARD_STALE] [${timeStr}] didShow 但栈顶非本页(旧实例补触发), 忽略本次生命周期`);
+      logDbg(`[login] 👻 [GUARD_STALE] [${timeStr}] didShow 但栈顶非本页(旧实例补触发), 忽略本次生命周期`);
       return;
     }
     genRef.current = entry.mode === 'resume' ? retainGeneration(PAGE_ROUTE) : claimFreshEntry(PAGE_ROUTE);
@@ -135,20 +138,20 @@ export default function LoginPage() {
     if (isShieldArmed() && getArmedRoute() !== PAGE_ROUTE) {
       const armedInStack = Taro.getCurrentPages().some((p) => p.route === getArmedRoute());
       if (armedInStack) {
-        console.log('[login] 🛡️ 检测到遮挡未解除, 兜底弹回:', getArmedRoute());
+        logDbg('[login] 🛡️ 检测到遮挡未解除, 兜底弹回:', getArmedRoute());
         abandonGuard();
         Taro.reLaunch({ url: '/' + getArmedRoute() });
         return;
       }
-      console.log('[login] 🛡️ 遮挡归属页已不在页面栈, 解除遮挡并停留本页');
+      logDbg('[login] 🛡️ 遮挡归属页已不在页面栈, 解除遮挡并停留本页');
       disarmShield();
     }
 
     const elapsed = entry.elapsedMs;
-    console.log(`[login] 🧭 [${timeStr}] didShow — mode:`, entry.mode, '| 已流逝(s):', Math.floor(elapsed / 1000), '| 代次:', genRef.current);
+    logDbg(`[login] 🧭 [${timeStr}] didShow — mode:`, entry.mode, '| 已流逝(s):', Math.floor(elapsed / 1000), '| 代次:', genRef.current);
     if (entry.mode === 'resume') {
       if (elapsed >= 120000) {
-        console.log(`[login] 🔙 后台切回补判已超时(${Math.floor(elapsed / 1000)}秒)`);
+        logDbg(`[login] 🔙 后台切回补判已超时(${Math.floor(elapsed / 1000)}秒)`);
         exitToPing('EXIT_RESUME');
         return;
       }
@@ -161,53 +164,33 @@ export default function LoginPage() {
   // 页面隐藏时:记录 hide 时刻 + 仅停表（保留起点供后台切回补判）
   useDidHide(() => {
     const timeStr = new Date().toLocaleTimeString();
-    console.log(`[login] 👻 [${timeStr}] useDidHide 触发, 记录 hide 时刻 + 仅停表(保留计时起点供切回补判)`);
+    logDbg(`[login] 👻 [${timeStr}] useDidHide 触发, 记录 hide 时刻 + 仅停表(保留计时起点供切回补判)`);
     notePageHidden(PAGE_ROUTE);
   });
 
   const isWeapp = Taro.getEnv() === Taro.ENV_TYPE.WEAPP;
 
-  // custom 导航栏下需自绘顶栏：状态栏避让 + 胶囊右留白。
-  // ⚠️ 与 ping/chats 同款范式：getMenuButtonBoundingClientRect 在 H5 预览会 reject Promise
-  // （errMsg: 暂时不支持 API），同步 try-catch 捕不到 → 泄漏成 "Uncaught Object"；
-  // 故仅在微信端调用，H5 直接回退固定留白。留白取「屏宽 - 胶囊左缘 + 8」，
-  // 保证居中标题/右侧内容永不被胶囊压住。
-  const sysInfo = getWindowInfo();
-  const statusBarHeight = sysInfo.statusBarHeight ?? 20;
-  const [capsuleRightPadding, setCapsuleRightPadding] = useState(96);
-  useEffect(() => {
-    if (!isWeapp) return;
-    try {
-      const rect = Taro.getMenuButtonBoundingClientRect();
-      const winW = sysInfo.windowWidth;
-      if (rect && typeof rect.left === 'number' && rect.left > 0 && winW > 0) {
-        setCapsuleRightPadding(Math.round(winW - rect.left + 8));
-      }
-    } catch (e) {
-      console.log('[login] getMenuButtonBoundingClientRect 异常，回退固定留白');
-    }
-  }, [isWeapp, sysInfo]);
-  console.log('[login] custom 导航栏生效，状态栏高度:', statusBarHeight, '胶囊右留白:', capsuleRightPadding);
+  // 顶栏（状态栏避让/胶囊留白/返回热区）统一走共用 TopBar 组件
 
   // 跳转由 store 订阅驱动：避免依赖 supabase 事件触发时机；也覆盖已登录用户误进本页自动跳走。
   // mount 时一次性消费暂存的 returnPath，避免后续访问拿到陈旧值
   useEffect(() => {
     const target = consumeReturnPath();
     const goBack = () => {
-      console.log('[login] 检测到已登录，准备跳转到:', target);
+      logDbg('[login] 检测到已登录，准备跳转到:', target);
       Taro.reLaunch({ url: target });
     };
 
     // 订阅 store 变化
     const unsubscribe = useAuthStore.subscribe((state, prev) => {
       if (state.user && !prev.user) {
-        console.log('[login] subscribe 检测到 user 变化，触发跳转');
+        logDbg('[login] subscribe 检测到 user 变化，触发跳转');
         goBack();
         return;
       }
       // 登录过期:曾经已登录(user非空)被鉴权链路清成未登录 → 自动跳回ping入口页
       if (!state.user && prev.user && prev.loaded) {
-        console.log('[login] ⏰ 检测到登录态过期，自动跳转到ping页面');
+        logDbg('[login] ⏰ 检测到登录态过期，自动跳转到ping页面');
         Taro.reLaunch({ url: '/pages/ping/index' });
       }
     });
@@ -233,7 +216,7 @@ export default function LoginPage() {
         icon: 'none',
         duration: 3000
       });
-      console.warn('[login] 登录请求超过8秒未响应');
+      logWarn('[login] 登录请求超过8秒未响应');
     }, 8000);
 
     try {
@@ -248,7 +231,13 @@ export default function LoginPage() {
         if (uname) {
           try { Taro.setStorageSync(LAST_USERNAME_KEY, uname); } catch { /* 存储失败不影响登录 */ }
         }
-        console.log('[login] 登录成功，等待 store 更新触发跳转');
+        logDbg('[login] 登录成功，等待 store 更新触发跳转');
+        // 注册成功引导绑邮箱（可跳过）：无邮箱账号忘记密码无法找回。
+        // 跳转由 store 订阅驱动、可能已 reLaunch 到 chats，弹窗在当前页展示
+        // 会被跳转吞掉——故只在 signup 时写一次性标记，profile 页 didShow 消费并打开绑邮箱弹层。
+        if (mode === 'signup') {
+          try { Taro.setStorageSync('pending_bind_email_hint', '1'); } catch { /* ignore */ }
+        }
         // 登录地点上报：让「登录地点」真正对应每次登录（此前只有进聊天页才记位置）。
         // ⚠️ 不 await：定位在真机首次可能要 3~8 秒，绝不能拖住登录跳转。
         // ⚠️ 必须现读 store 拿 uid：`submit` 的闭包里没有 user，且此刻 store 刚被
@@ -257,7 +246,7 @@ export default function LoginPage() {
         if (uid) {
           void reportLoginLocation(uid);
         } else {
-          console.warn('[login] 登录成功但 store 尚无 user，跳过登录定位上报');
+          logWarn('[login] 登录成功但 store 尚无 user，跳过登录定位上报');
         }
       }
     } catch (e) {
@@ -269,7 +258,7 @@ export default function LoginPage() {
       // ⚠️ 凭据类失败（密码错、账号不存在）是**预期内的业务结果**，绝不能 console.error——
       //    预览端会把 console.error 冒成 RUNTIME_ERROR 红条，用户会以为程序崩了。
       //    只有非预期异常才留 error 级日志。
-      console.warn('[login] 登录/注册失败:', (e as Error)?.message || e);
+      logWarn('[login] 登录/注册失败:', (e as Error)?.message || e);
 
       // 如果是超时后捕获的错误,不再重复提示
       if (timedOut) return;
@@ -305,7 +294,7 @@ export default function LoginPage() {
     // last_seen_boundary_at 恒为 null、login_events 恒为 0 的根因）。
     // 登录失败时只留下一个 5 分钟自动过期的额度，不会误计数。
     markSecretEntry();
-    console.log(`[login] 🔑 账密登录(${mode})已打暗号进入点，本次将计入上线次数`);
+    logDbg(`[login] 🔑 账密登录(${mode})已打暗号进入点，本次将计入上线次数`);
     submit(() =>
       mode === 'signin'
         ? signInWithUsername(username, password)
@@ -314,6 +303,10 @@ export default function LoginPage() {
   };
 
   const onWeappLogin = () => {
+    if (!agreed) {
+      Taro.showToast({ title: '请先阅读并同意用户协议', icon: 'none' });
+      return;
+    }
     if (!isWeapp) {
       Taro.showModal({
         title: '微信登录不可用',
@@ -325,7 +318,7 @@ export default function LoginPage() {
     }
     // 同 onPasswordSubmit：打点必须在登录动作之前，否则 auth 回调先跑、额度还没打上
     markSecretEntry();
-    console.log('[login] 🔑 微信一键登录已打暗号进入点，本次将计入上线次数');
+    logDbg('[login] 🔑 微信一键登录已打暗号进入点，本次将计入上线次数');
     submit(() => useAuthStore.getState().signInWithWeapp(), {
       errorModalTitle: '微信登录失败',
     });
@@ -335,25 +328,8 @@ export default function LoginPage() {
     <ErrorBoundary route="pages/login/index">
     <PrivacyShield>
       <View className={`min-h-screen bg-background flex flex-col ${themeClass}`}>
-        {/* custom 导航栏顶栏（与 chat 详情页同款范式）：bg-card + 下边框、chevron-left 返回键、
-            居中标题。整行铺满宽度，paddingRight 按胶囊实际位置避让，标题绝对居中不被胶囊压住。 */}
-        <View
-          className="relative w-full flex flex-row items-center px-3 py-3 bg-card border-b border-border"
-          style={{ paddingTop: `${statusBarHeight + 12}px`, paddingRight: `${capsuleRightPadding}px` }}
-        >
-          <View
-            className="w-8 h-8 flex items-center justify-center shrink-0 -ml-1"
-            onClick={() => exitToPing('EXIT_BACK')}
-          >
-            <View className="i-lucide-chevron-left w-6 h-6 text-foreground" />
-          </View>
-          <Text
-            className="absolute left-0 right-0 text-center text-lg font-bold text-foreground pointer-events-none"
-            style={{ paddingLeft: `${capsuleRightPadding}px`, paddingRight: `${capsuleRightPadding}px` }}
-          >
-            {mode === 'signin' ? '登录' : '注册'}
-          </Text>
-        </View>
+        <TopBar title={mode === 'signin' ? '登录' : '注册'} onBack={() => exitToPing('EXIT_BACK')} />
+        <OfflineBar />
 
         {/* 页面主体：保持原有的居中列布局 */}
         <View className="flex-1 flex flex-col items-center px-6 pt-12">
@@ -361,35 +337,44 @@ export default function LoginPage() {
           {mode === 'signin' ? '欢迎回来' : '创建一个新账号'}
         </Text>
 
+      <View className="w-full mb-1">
+        <Text className="text-xs text-muted-foreground">用户名</Text>
+      </View>
       <View className="w-full bg-card border border-border rounded-lg p-4 mb-3">
         <Input
           className="w-full bg-transparent text-foreground"
           type="text"
+          confirmType="next"
           value={username}
-          placeholder="用户名"
+          placeholder="请输入用户名"
           placeholderClass="text-muted-foreground"
           onInput={(e) => {
             setUsername(e.detail.value);
-            console.log('[login] 🏷️ 输入用户名, 重置 120 秒起点'); bumpGuard(genRef.current);
+            logDbg('[login] 🏷️ 输入用户名, 重置 120 秒起点'); bumpGuard(genRef.current);
           }}
         />
       </View>
 
-      <View className="w-full bg-card border border-border rounded-lg p-4 mb-6 flex flex-row items-center">
+      <View className="w-full mb-1">
+        <Text className="text-xs text-muted-foreground">密码</Text>
+      </View>
+      <View className="w-full bg-card border border-border rounded-lg p-4 mb-4 flex flex-row items-center">
         <Input
           className="flex-1 bg-transparent text-foreground"
+          confirmType="done"
+          onConfirm={() => onPasswordSubmit()}
           password={!pwdVisible}
           value={password}
-          placeholder="密码"
+          placeholder="请输入密码"
           placeholderClass="text-muted-foreground"
           onInput={(e) => {
             setPassword(e.detail.value);
-            console.log('[login] 🏷️ 输入密码, 重置 120 秒起点'); bumpGuard(genRef.current);
+            logDbg('[login] 🏷️ 输入密码, 重置 120 秒起点'); bumpGuard(genRef.current);
           }}
         />
         {/* 小眼睛：切换密码明文/密文（命中区含左右 padding，约 44px） */}
         <View
-          className="pl-3 py-2 shrink-0 cursor-pointer"
+          className="pl-3 pr-1 -mr-1 h-11 flex items-center shrink-0 cursor-pointer active:opacity-60"
           onClick={() => {
             setPwdVisible(!pwdVisible);
             bumpGuard(genRef.current);
@@ -401,39 +386,40 @@ export default function LoginPage() {
         </View>
       </View>
 
-      {/* 注册模式的协议勾选行（登录模式不显示，不影响老用户） */}
-      {mode === 'signup' && (
-        <View className="w-full flex flex-row items-start mb-3">
+      {/* 协议勾选行常驻：注册与微信一键登录均须勾选（账密登录老用户不强制） */}
+      <View className="w-full flex flex-row items-center mb-2">
+        <View
+          className="w-11 h-11 -ml-3 flex items-center justify-center shrink-0 active:opacity-60"
+          onClick={() => {
+            setAgreed(!agreed);
+            bumpGuard(genRef.current);
+          }}
+        >
           <View
-            className={`w-4 h-4 rounded mr-2 shrink-0 flex items-center justify-center border ${agreed ? 'bg-primary border-primary' : 'border-border'}`}
-            style={{ marginTop: '2px' }}
-            onClick={() => {
-              setAgreed(!agreed);
-              bumpGuard(genRef.current);
-            }}
+            className={`w-4 h-4 rounded flex items-center justify-center border ${agreed ? 'bg-primary border-primary' : 'border-border'}`}
           >
             {agreed && <View className="i-lucide-check w-3 h-3 text-primary-foreground" />}
           </View>
-          <View className="flex flex-row flex-wrap items-center">
-            <Text className="text-xs text-muted-foreground">我已阅读并同意</Text>
-            <Text
-              className="text-xs text-primary"
-              onClick={() => {
-                setTermsVisible(true);
-                bumpGuard(genRef.current);
-              }}
-            >
-              《用户协议与隐私政策》
-            </Text>
+        </View>
+        <View className="flex flex-row flex-wrap items-center -ml-1">
+          <Text className="text-xs text-muted-foreground">我已阅读并同意</Text>
+          <View
+            className="py-3 px-1 active:opacity-60"
+            onClick={() => {
+              setTermsVisible(true);
+              bumpGuard(genRef.current);
+            }}
+          >
+            <Text className="text-xs text-primary">《用户协议与隐私政策》</Text>
           </View>
         </View>
-      )}
+      </View>
 
       <View
-        className={`w-full rounded-lg py-3 flex items-center justify-center ${mode === 'signup' && !agreed ? 'bg-secondary' : 'bg-primary'}`}
+        className={`w-full rounded-lg py-3 flex items-center justify-center active:opacity-60 ${mode === 'signup' && !agreed ? 'bg-secondary' : 'bg-primary'}`}
         onClick={() => {
           onPasswordSubmit();
-          console.log('[login] 🏷️ 点击登录/注册, 重置 120 秒起点'); bumpGuard(genRef.current);
+          logDbg('[login] 🏷️ 点击登录/注册, 重置 120 秒起点'); bumpGuard(genRef.current);
         }}
       >
         <Text className={`font-medium ${mode === 'signup' && !agreed ? 'text-muted-foreground' : 'text-primary-foreground'}`}>
@@ -443,10 +429,10 @@ export default function LoginPage() {
 
       <View className="w-full flex items-center justify-between mt-4">
         <View
-          className="py-2"
+          className="py-3 pr-2 active:opacity-60"
           onClick={() => {
             setMode(mode === 'signin' ? 'signup' : 'signin');
-            console.log('[login] 🏷️ 切换登录/注册模式, 重置 120 秒起点'); bumpGuard(genRef.current);
+            logDbg('[login] 🏷️ 切换登录/注册模式, 重置 120 秒起点'); bumpGuard(genRef.current);
           }}
         >
           <Text className="text-sm text-primary">
@@ -457,10 +443,10 @@ export default function LoginPage() {
         {/* 「忘记密码」仅在登录态下有意义，注册模式隐藏入口 */}
         {mode === 'signin' ? (
           <View
-            className="py-2"
+            className="py-3 pl-2 active:opacity-60"
             onClick={() => {
               setForgotVisible(true);
-              console.log('[login] 🏷️ 打开忘记密码, 重置 120 秒起点'); bumpGuard(genRef.current);
+              logDbg('[login] 🏷️ 打开忘记密码, 重置 120 秒起点'); bumpGuard(genRef.current);
             }}
           >
             <Text className="text-sm text-muted-foreground">忘记密码？</Text>
@@ -475,55 +461,28 @@ export default function LoginPage() {
       </View>
 
       <View
-        className="w-full bg-card border-2 border-wechat rounded-lg py-3 flex items-center justify-center gap-2"
+        className="w-full bg-card border-2 border-wechat rounded-lg py-3 flex items-center justify-center gap-2 active:opacity-60"
         onClick={() => {
           onWeappLogin();
-          console.log('[login] 🏷️ 点击微信一键登录, 重置 120 秒起点'); bumpGuard(genRef.current);
+          logDbg('[login] 🏷️ 点击微信一键登录, 重置 120 秒起点'); bumpGuard(genRef.current);
         }}
       >
         <View className="i-mdi-wechat w-5 h-5 text-wechat" />
         <Text className="text-foreground font-medium">微信一键登录</Text>
       </View>
+      <Text className="text-xs text-muted-foreground mt-2 text-center leading-relaxed">
+        首次微信登录将创建新账号，与用户名密码账号相互独立、数据不互通
+      </Text>
 
-      {/* 条款全文弹层（页面内展示，纯文本） */}
       {termsVisible && (
-        <View
-          className="fixed inset-0 z-50 flex items-center justify-center px-8"
-          style={{ backgroundColor: 'var(--overlay, rgba(0, 0, 0, 0.5))' }}
-          onClick={() => setTermsVisible(false)}
-        >
-          <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
-            <Text className="block text-lg font-bold text-foreground mb-3">用户协议与隐私政策</Text>
-            <View className="mb-4">
-              <Text className="block text-sm font-bold text-foreground mb-1">一、服务说明</Text>
-              <Text className="block text-xs text-muted-foreground leading-relaxed mb-3">
-                「检测网络」提供网络连通性诊断功能。账号仅用于识别你的身份、保存你的诊断记录。
-              </Text>
-              <Text className="block text-sm font-bold text-foreground mb-1">二、数据与隐私</Text>
-              <Text className="block text-xs text-muted-foreground leading-relaxed mb-3">
-                你上传的头像及诊断目标地址仅用于向你本人提供服务，不会用于其他用途。诊断历史、AI 会话等缓存默认只保存在本机，可在「我的」页面随时清除。
-              </Text>
-              <Text className="block text-sm font-bold text-foreground mb-1">三、账号安全</Text>
-              <Text className="block text-xs text-muted-foreground leading-relaxed mb-3">
-                请妥善保管用户名与密码。建议设置真实邮箱以便找回密码；离开设备前请退出登录或依赖应用的自动防护。
-              </Text>
-              <Text className="block text-sm font-bold text-foreground mb-1">四、使用规范</Text>
-              <Text className="block text-xs text-muted-foreground leading-relaxed">
-                不得利用本服务传播违法信息、骚扰他人或探测未经授权的网络目标。违规账号可能被停止服务。
-              </Text>
-            </View>
-            <View
-              className="bg-primary rounded-lg py-3 flex items-center justify-center"
-              onClick={() => {
-                setAgreed(true);
-                setTermsVisible(false);
-                bumpGuard(genRef.current);
-              }}
-            >
-              <Text className="text-primary-foreground font-medium">已阅读并同意</Text>
-            </View>
-          </View>
-        </View>
+        <TermsSheet
+          onClose={() => setTermsVisible(false)}
+          onAgree={() => {
+            setAgreed(true);
+            setTermsVisible(false);
+            bumpGuard(genRef.current);
+          }}
+        />
       )}
 
       {forgotVisible ? (
@@ -533,7 +492,7 @@ export default function LoginPage() {
           onResetSuccess={(email) => {
             // 重置成功：清掉旧密码输入，回到登录模式。用户名不回填——用户填的是邮箱，
             // 而账密登录框要的是用户名，两者不能混用。
-            console.log('[login] 🔑 密码已重置（', email, '），清空密码输入并切回登录');
+            logDbg('[login] 🔑 密码已重置（', email, '），清空密码输入并切回登录');
             setPassword('');
             setMode('signin');
             setForgotVisible(false);

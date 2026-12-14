@@ -1,7 +1,7 @@
 import Taro from '@tarojs/taro';
 import type { Profile } from '@/api/profiles';
-import { logDbg } from './logger';
 import { sanitizeProfileRow } from './profile-sanitize';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 用户资料的纯持久层：只负责把「id → 资料」映射读写到本地存储。
@@ -46,7 +46,7 @@ export function loadProfileCache(): ProfileMap {
       return clean;
     }
   } catch (e) {
-    console.warn('[profile-cache] 读取缓存失败:', e);
+    logWarn('[profile-cache] 读取缓存失败:', e);
   }
   return {};
 }
@@ -61,7 +61,7 @@ export function persistProfileCache(map: ProfileMap): void {
     Taro.setStorageSync(CACHE_KEY, { uid: readLastUid(), map: clean });
     logDbg(`[profile-cache] 💾 资料缓存已落盘 ${Object.keys(map).length} 份（归属用户: ${readLastUid().slice(0, 8) || '未知'}）`);
   } catch (e) {
-    console.warn('[profile-cache] ❌ 写入缓存失败（下次冷启动将无法秒出，需等网络）:', e);
+    logWarn('[profile-cache] ❌ 写入缓存失败（下次冷启动将无法秒出，需等网络）:', e);
   }
 }
 
@@ -71,6 +71,6 @@ export function clearProfileCache(): void {
     Taro.removeStorageSync(CACHE_KEY);
     logDbg('[profile-cache] 🧹 资料缓存已清空（登出）');
   } catch (e) {
-    console.warn('[profile-cache] 清空缓存失败:', e);
+    logWarn('[profile-cache] 清空缓存失败:', e);
   }
 }

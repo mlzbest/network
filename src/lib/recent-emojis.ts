@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import { logWarn } from './logger';
 
 /**
  * 「最近使用过的表情」本地记忆。
@@ -41,7 +42,7 @@ export function readRecentEmojis(uid: string | undefined | null): string[] {
     }
     return out;
   } catch (e) {
-    console.warn('[recent-emojis] 读取最近表情失败:', e);
+    logWarn('[recent-emojis] 读取最近表情失败:', e);
     return [];
   }
 }
@@ -59,7 +60,7 @@ export function pushRecentEmoji(uid: string | undefined | null, emoji: string): 
   try {
     Taro.setStorageSync(keyOf(uid), next);
   } catch (e) {
-    console.warn('[recent-emojis] 写入最近表情失败:', e);
+    logWarn('[recent-emojis] 写入最近表情失败:', e);
   }
   return next;
 }
@@ -70,6 +71,6 @@ export function clearRecentEmojis(uid: string | undefined | null): void {
   try {
     Taro.removeStorageSync(keyOf(uid));
   } catch (e) {
-    console.warn('[recent-emojis] 清空最近表情失败:', e);
+    logWarn('[recent-emojis] 清空最近表情失败:', e);
   }
 }

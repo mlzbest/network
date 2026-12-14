@@ -20,9 +20,14 @@ export function isConversationParticipant(
  * 返回 null 表示「无限制（允许读取全部）」。
  *
  * 规则依据原 Supabase RLS 策略语义反推：
- *  - profiles：SELECT 对所有登录用户可见（联系人/对端资料）；写操作限定 id = uid
+ *  - profiles：SELECT 对所有登录用户可见（联系人/对端资料），但位置/在线
+ *    私有列由 query-engine 按「本人 + 会话对方」剥离；写操作限定 id = uid
  *  - conversations / messages：仅参与者可访问
- *  - *_deletes / *_visibility / login_events / location / steps：仅本人行
+ *  - login_events / user_location_history：SELECT 本人 + 会话对方
+ *    （check stats / 对方上线统计 / 轨迹的既有功能），写仅本人；
+ *    陌生登录用户读不到（2.1.0 隐私收口，此前 legacy RLS 全员可读、
+ *    selfhost 又只许本人导致对端统计恒空，两边一起收口到会话关系）
+ *  - *_deletes / *_visibility / steps：仅本人行
  */
 export function ownershipWhere(
   table: string,
@@ -42,11 +47,21 @@ export function ownershipWhere(
         'conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?)';
       return { sql, params: [uid, uid] };
     }
+    case 'login_events':
+    case 'user_location_history':
+      if (op === 'select') {
+        return {
+          sql: `(user_id = ? OR user_id IN (
+            SELECT CASE WHEN user1_id = ? THEN user2_id ELSE user1_id END
+            FROM conversations WHERE user1_id = ? OR user2_id = ?
+          ))`,
+          params: [uid, uid, uid, uid],
+        };
+      }
+      return { sql: 'user_id = ?', params: [uid] };
     case 'conversation_deletes':
     case 'message_deletes':
     case 'message_visibility':
-    case 'login_events':
-    case 'user_location_history':
     case 'user_we_run_steps':
       return { sql: 'user_id = ?', params: [uid] };
     default:

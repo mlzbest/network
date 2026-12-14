@@ -49,29 +49,49 @@ async function shFetch<T = any>(
   path: string,
   body?: unknown,
   method: 'GET' | 'POST' = 'POST',
-): Promise<{ data: T | null; error: { message: string; status?: number } | null }> {
+): Promise<{
+  data: T | null;
+  error: { message: string; status?: number; code?: string } | null;
+  count: number | null;
+}> {
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const token = getSelfhostToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
+    // 15s 超时：弱网/断网时请求不能无限挂起（此前无 timeout，loading 可转到天荒地老）。
+    // Taro.request 的 timeout 单位 ms，超时走 catch 分支返回 error，调用方已有失败处理。
     const res = await Taro.request({
       url: `${BASE}${path}`,
       method: method as any,
       header: headers,
       data: body as any,
+      timeout: 15000,
     });
     const payload = (res.data ?? {}) as any;
     if (res.statusCode >= 400) {
+      // error 可能是字符串（路由层）或 {message, code}（query-engine）；
+      // code 必须透传：前端靠 23505 做唯一冲突幂等。
+      const rawErr = payload?.error;
       return {
         data: null,
-        error: { message: payload?.error || `请求失败(${res.statusCode})`, status: res.statusCode },
+        error: {
+          message: (typeof rawErr === 'string' ? rawErr : rawErr?.message) || `请求失败(${res.statusCode})`,
+          status: res.statusCode,
+          code: rawErr?.code ?? payload?.code,
+        },
+        count: null,
       };
     }
-    // 后端成功响应统一为 `{ data, error }` 包裹；这里解一层，
+    // 后端成功响应统一为 `{ data, error, count? }` 包裹；这里解一层，
     // 让各调用点直接拿到业务数据（rows / { session } / { publicUrl }）。
-    return { data: (payload?.data ?? null) as T, error: payload?.error ?? null };
+    // count 是 select({count:'exact'}) 的同 WHERE 计数，与 data 并列返回。
+    return {
+      data: (payload?.data ?? null) as T,
+      error: payload?.error ?? null,
+      count: typeof payload?.count === 'number' ? payload.count : null,
+    };
   } catch (e: any) {
-    return { data: null, error: { message: e?.message || String(e) } };
+    return { data: null, error: { message: e?.message || String(e) }, count: null };
   }
 }
 
@@ -109,14 +129,20 @@ class ShQueryBuilder {
   private offsetN?: number;
   private singleFlag = false;
   private maybeSingleFlag = false;
+  private countMode?: 'exact' | 'planned' | 'estimated';
+  private headFlag = false;
 
   constructor(private table: string) {}
 
-  select(columns?: string) {
+  select(columns?: string, options?: { count?: 'exact' | 'planned' | 'estimated'; head?: boolean }) {
     // 注意：不能在这里把 op 改成 'select'。
     // PostgREST 语义下 `.insert(x).select('*')` / `.update(y).select('id')`
     // 表示「写入后回读受影响行」，op 必须保持 insert/update。
+    // count/head 必须记录并透传后端：此前忽略导致 check stats 恒 0、
+    // backfillLocationHistory 误判存量（count 恒 null→当 0 反复补录）。
     if (columns) this.columns = columns;
+    if (options?.count) this.countMode = options.count;
+    if (options?.head) this.headFlag = true;
     return this;
   }
   insert(values: Record<string, unknown> | Record<string, unknown>[]) {
@@ -178,6 +204,10 @@ class ShQueryBuilder {
   filter(c: string, op: string, v: unknown) {
     return this.add({ t: 'filter', c, op, v });
   }
+  not(c: string, op: string, v: unknown) {
+    // .not('revoked_at', 'is', null)：后端 query-engine 支持 not.is 等取反
+    return this.add({ t: 'not', c, op, v });
+  }
   order(c: string, opts?: { ascending?: boolean; nullsFirst?: boolean }) {
     this.orderBy.push({ c, asc: opts?.ascending, nullsFirst: opts?.nullsFirst });
     return this;
@@ -213,13 +243,15 @@ class ShQueryBuilder {
       offset: this.offsetN,
       single: this.singleFlag,
       maybeSingle: this.maybeSingleFlag,
+      count: this.countMode,
+      head: this.headFlag || undefined,
     };
     const res = await shFetch('/api/db', spec);
-    return { data: res.data, error: res.error };
+    return { data: res.data, error: res.error, count: res.count };
   }
 
-  then<TResult1 = { data: any; error: any }, TResult2 = never>(
-    onFulfilled?: ((value: { data: any; error: any }) => TResult1 | PromiseLike<TResult1>) | null,
+  then<TResult1 = { data: any; error: any; count: number | null }, TResult2 = never>(
+    onFulfilled?: ((value: { data: any; error: any; count: number | null }) => TResult1 | PromiseLike<TResult1>) | null,
     onRejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
     return this.execute().then(onFulfilled as any, onRejected as any);
@@ -231,7 +263,7 @@ class ShRpc {
   constructor(private name: string, private params: Record<string, unknown>) {}
   async execute() {
     const res = await shFetch('/api/rpc', { name: this.name, params: this.params });
-    return { data: res.data, error: res.error };
+    return { data: res.data, error: res.error, count: res.count };
   }
   then<TResult1 = { data: any; error: any }, TResult2 = never>(
     onFulfilled?: ((value: { data: any; error: any }) => TResult1 | PromiseLike<TResult1>) | null,
@@ -311,6 +343,11 @@ function selfhostChannel(_name: string) {
       if (cb) cb('TIMED_OUT');
       return this;
     },
+    // typing broadcast 在 selfhost 下无实时通道：空实现返回 'ok' 形状，
+    // 调用方 void ch.send(...) 不抛错（此前缺 send 会 TypeError）。
+    send(_payload?: unknown) {
+      return Promise.resolve('ok' as const);
+    },
     unsubscribe() {
       return Promise.resolve({ error: null });
     },
@@ -318,6 +355,17 @@ function selfhostChannel(_name: string) {
 }
 
 // ─── auth ───────────────────────────────────────────────────────────────────
+// getSession 30s 内存缓存 + 单飞：冷启动多处并发调 getSession 此前每处
+// 一次 /api/auth/session 往返。缓存键绑定 token 本身，token 变化自动失效；
+// signOut / 登录 / 注册 / 改密 / 外部注入 session 时显式失效。
+const SESSION_CACHE_MS = 30_000;
+let sessionCache: { token: string; session: any; at: number } | null = null;
+let sessionInflight: { token: string; promise: Promise<{ data: { session: any } }> } | null = null;
+function invalidateSessionCache() {
+  sessionCache = null;
+  sessionInflight = null;
+}
+
 const selfhostAuth = {
   async signInWithPassword({ email, password }: { email: string; password: string }) {
     const res = await shFetch('/api/auth/login', { email, password });
@@ -325,6 +373,7 @@ const selfhostAuth = {
       return { data: null, error: res.error || { message: '登录失败' } };
     }
     const session = res.data.session;
+    invalidateSessionCache();
     setToken(session.access_token, session.user?.id);
     emitAuth('SIGNED_IN', session);
     return { data: { session, user: session.user }, error: null };
@@ -345,6 +394,7 @@ const selfhostAuth = {
       return { data: null, error: res.error || { message: '注册失败' } };
     }
     const session = res.data.session;
+    invalidateSessionCache();
     setToken(session.access_token, session.user?.id);
     emitAuth('SIGNED_IN', session);
     return { data: { user: res.data.user, session }, error: null };
@@ -357,6 +407,7 @@ const selfhostAuth = {
     if (arg?.scope !== 'local') {
       await shFetch('/api/auth/logout').catch(() => {});
     }
+    invalidateSessionCache();
     clearToken();
     emitAuth('SIGNED_OUT', null);
     return { error: null };
@@ -364,27 +415,59 @@ const selfhostAuth = {
 
   async getSession() {
     const token = getSelfhostToken();
-    if (!token) return { data: { session: null } };
-    // 本地先查 exp：已过期直接清残留，不发注定 401 的请求
-    try {
-      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-      if (payload.exp && payload.exp * 1000 < Date.now()) {
-        clearToken();
-        return { data: { session: null } };
-      }
-    } catch { /* 解析失败交给服务端判定 */ }
-    const res = await shFetch('/api/auth/session', undefined, 'GET');
-    if (res.error || !res.data?.session) {
-      // 服务端判定失效（过期/已吊销/版本不符，200+session:null）→ 清本地残留；
-      // 网络错误保留 token，恢复后仍可续用
-      if (!res.error || res.error.status === 401) clearToken();
+    if (!token) {
+      invalidateSessionCache();
       return { data: { session: null } };
     }
-    // session 续签返回新 token：落盘替换（旧 jti 不吊销，靠 exp 自然过期）
-    if (res.data.session.access_token) {
-      setToken(res.data.session.access_token, res.data.session.user?.id);
+    // 30s 缓存命中（且 token 未变）直接回，不发请求
+    if (sessionCache && sessionCache.token === token
+      && Date.now() - sessionCache.at < SESSION_CACHE_MS) {
+      return { data: { session: sessionCache.session } };
     }
-    return { data: { session: res.data.session } };
+    // 单飞：并发调用共享同一次请求
+    if (sessionInflight && sessionInflight.token === token) {
+      return sessionInflight.promise;
+    }
+    const promise = (async (): Promise<{ data: { session: any } }> => {
+      // 本地先查 exp：已过期直接清残留，不发注定 401 的请求
+      try {
+        const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (payload.exp && payload.exp * 1000 < Date.now()) {
+          invalidateSessionCache();
+          clearToken();
+          return { data: { session: null } };
+        }
+      } catch { /* 解析失败交给服务端判定 */ }
+      const res = await shFetch('/api/auth/session', undefined, 'GET');
+      if (res.error || !res.data?.session) {
+        // 服务端判定失效（过期/已吊销/版本不符，200+session:null）→ 清本地残留；
+        // 网络错误保留 token，恢复后仍可续用
+        if (!res.error || res.error.status === 401) {
+          invalidateSessionCache();
+          clearToken();
+        }
+        return { data: { session: null } };
+      }
+      // session 续签返回新 token：落盘替换（旧 jti 不吊销，靠 exp 自然过期）
+      if (res.data.session.access_token) {
+        setToken(res.data.session.access_token, res.data.session.user?.id);
+      }
+      // 期间若已登出（token 被清），不要把缓存写回
+      if (getSelfhostToken()) {
+        sessionCache = {
+          token: getSelfhostToken(),
+          session: res.data.session,
+          at: Date.now(),
+        };
+      }
+      return { data: { session: res.data.session } };
+    })();
+    sessionInflight = { token, promise };
+    try {
+      return await promise;
+    } finally {
+      if (sessionInflight?.promise === promise) sessionInflight = null;
+    }
   },
 
   async getUser() {
@@ -397,10 +480,13 @@ const selfhostAuth = {
     if (res.error) return { data: null, error: res.error };
     // 改密后服务端 bump token 版本并重签 session：换新 token，
     // 否则本机旧 token 立即失效会被踢下线（其他设备旧 token 已失效，符合预期）
+    invalidateSessionCache();
     if (res.data?.session?.access_token) {
       setToken(res.data.session.access_token, res.data.session.user?.id);
+      // 回填新 session（含 has_password=true）到 auth store，profile 页文案即时翻转
+      emitAuth('USER_UPDATED', res.data.session);
     }
-    return { data: { user: {} }, error: null };
+    return { data: { user: res.data?.session?.user ?? {} }, error: null };
   },
 
   onAuthStateChange(cb: AuthCb) {
@@ -438,8 +524,9 @@ const selfhostAuth = {
  */
 export function applySelfhostSession(session: {
   access_token: string;
-  user?: { id?: string; email?: string; username?: string };
+  user?: { id?: string; email?: string; username?: string; has_password?: boolean };
 }) {
+  invalidateSessionCache();
   setToken(session.access_token, session.user?.id);
   emitAuth('SIGNED_IN', session);
 }

@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(HERE, '..', '.pgdata-pglite');
+const DATA_DIR = process.env.PGLITE_DATA_DIR || join(HERE, '..', '.pgdata-pglite');
 const PORT = Number(process.env.PGLITE_PORT || 55432);
 const HOST = '127.0.0.1';
 

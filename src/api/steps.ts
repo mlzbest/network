@@ -1,6 +1,6 @@
 import Taro from '@tarojs/taro';
 import { projectUrlId, supabase, supabaseAnonKey, supabaseUrl } from '@/supabase/client';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn } from '../lib/logger';
 
 /**
  * 「每天运动步数对比」的唯一网络出口。
@@ -60,7 +60,7 @@ async function callStepsFunction(data: Record<string, unknown>): Promise<StepsCo
     // 404/401 且拿不到函数自己的 error 字段时，几乎只有一种原因：函数还没部署到云上。
     // 不翻译成中文的话，用户只会看到「步数服务异常(404)」这种无法行动的提示。
     if ((res.statusCode === 404 || res.statusCode === 401) && !body.error) {
-      console.warn(`[steps] ⛔ net-diagnose 步数通道不可达 status=${res.statusCode}，判定为尚未部署`);
+      logWarn(`[steps] ⛔ net-diagnose 步数通道不可达 status=${res.statusCode}，判定为尚未部署`);
       throw new Error('步数服务尚未部署生效，请确认 net-diagnose 通道已部署后重试');
     }
     throw new Error(String(body.error || `步数服务异常(${res.statusCode})`));
@@ -90,7 +90,7 @@ export async function syncMySteps(peerId?: string, days = 7): Promise<StepsCompa
     weRun = await Taro.getWeRunData();
   } catch (e: any) {
     const errMsg = String(e?.errMsg || e?.message || e || '');
-    console.warn('[steps] ⛔ getWeRunData 失败:', errMsg);
+    logWarn('[steps] ⛔ getWeRunData 失败:', errMsg);
     if (/privacy|api\s*scope|not\s*declared|隐私/i.test(errMsg)) {
       throw new Error('小程序尚未在《用户隐私保护指引》中声明「微信运动步数」，请在微信公众平台开通后重试');
     }

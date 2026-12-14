@@ -1,6 +1,6 @@
 import Taro from '@tarojs/taro';
 import { projectUrlId, resolveCloudFnUrl, supabase, supabaseAnonKey } from '@/supabase/client';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn } from '../lib/logger';
 
 /**
  * 语音转文字前端封装。
@@ -27,7 +27,7 @@ const REQUEST_TIMEOUT_MS = 45_000;
 /** 把各种失败形态翻译成用户能看懂的中文（不暴露内部状态码/第三方信息） */
 function toFriendlyMessage(statusCode: number, rawError?: string): string {
   if (statusCode === 503) {
-    return '云端识别还没开通：需要在密钥管理里配置语音识别服务的密钥后重新启用。这条语音暂时转不了。';
+    return '语音转文字暂未开通，这条语音暂时转不了。';
   }
   if (statusCode === 415) return '这条语音是旧格式录的，识别服务不支持；新发送的语音可以转文字';
   if (statusCode === 404) return '这条语音的文件已经不在了，无法识别';
@@ -70,7 +70,7 @@ export async function transcribeVoice(mediaUrl: string): Promise<string> {
     });
   } catch (e) {
     const errMsg = (e as { errMsg?: string })?.errMsg || '';
-    console.warn('[asr] ⚠️ 请求发出后失败:', errMsg || e);
+    logWarn('[asr] ⚠️ 请求发出后失败:', errMsg || e);
     throw new Error(/timeout/i.test(errMsg) ? '识别超时了，请重试' : '网络不太顺畅，识别失败，请重试');
   }
 
@@ -78,7 +78,7 @@ export async function transcribeVoice(mediaUrl: string): Promise<string> {
   // 承载层 TCB 网关恒回 200、业务状态在 payload.status；Edge 回落用真实 HTTP 状态码
   const status = typeof payload.status === 'number' ? payload.status : res.statusCode;
   if (status < 200 || status >= 300) {
-    console.warn(`[asr] ⚠️ 识别未成功 status=${status} error=${String(payload.error ?? '')}`);
+    logWarn(`[asr] ⚠️ 识别未成功 status=${status} error=${String(payload.error ?? '')}`);
     throw new Error(toFriendlyMessage(status, typeof payload.error === 'string' ? payload.error : undefined));
   }
 

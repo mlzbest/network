@@ -23,9 +23,11 @@ import {
 import type { Conclusion, DiagnoseResult, ItemStatus, ServerItemKey } from '@/api/net-diagnose';
 import { clearDiagHistory, getDiagHistory, saveDiagSnapshot } from '@/lib/diag-history';
 import type { DiagSnapshot } from '@/lib/diag-history';
-import { getWindowInfo } from '@/lib/system-info';
 import ErrorBoundary from '@/components/error-boundary';
 import { useThemeClass } from '@/store/theme-store';
+import TopBar from '@/components/top-bar';
+import OfflineBar from '@/components/offline-bar';
+import { logWarn, logDbg, logErr } from '@/lib/logger';
 
 type ResultsMap = Partial<Record<ServerItemKey, DiagnoseResult>>;
 
@@ -88,18 +90,18 @@ export default function PingPage() {
   const signInAndEnterChats = async (username: string, password: string): Promise<boolean> => {
     // 闸门：防重复触发（键盘「前往」与按钮可能各调一次 handleDiagnose）
     if (credBusyRef.current) {
-      console.log('[ping] 🔒 账号暗号校验进行中，忽略重复触发');
+      logDbg('[ping] 🔒 账号暗号校验进行中，忽略重复触发');
       return true;
     }
     const myRun = ++credRunIdRef.current;
     credBusyRef.current = true;
     setCredBusy(true);
-    console.log(`[ping] 🔑 账号暗号开始校验 username=${username}`);
+    logDbg(`[ping] 🔑 账号暗号开始校验 username=${username}`);
     // 兜底超时：仅防底层请求彻底挂死（正常路径不会走到这里）
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      console.warn('[ping] ⏱️ 账号暗号兜底超时，按普通输入处理');
+      logWarn('[ping] ⏱️ 账号暗号兜底超时，按普通输入处理');
       if (myRun === credRunIdRef.current) {
         credBusyRef.current = false;
         setCredBusy(false);
@@ -124,10 +126,10 @@ export default function PingPage() {
       if (loginUid) {
         void reportLoginLocation(loginUid);
       } else {
-        console.warn('[ping] 账号暗号登录成功但 store 尚无 user，跳过登录定位上报');
+        logWarn('[ping] 账号暗号登录成功但 store 尚无 user，跳过登录定位上报');
       }
       // 与 6666 暗号同语义：主动进入聊天区才计入登录统计
-      console.log(`[ping] 🔑 账号暗号登录成功(${username})，reLaunch 到 chats（已打暗号进入点）`);
+      logDbg(`[ping] 🔑 账号暗号登录成功(${username})，reLaunch 到 chats（已打暗号进入点）`);
       setInputValue(''); // 不在输入框里残留明文密码
       // 跳转即视为本次校验结束：先把闸门放开并让 busy 落地，再 reLaunch，
       // 这样后续 finally 不会再对已离开的页面写 state。
@@ -138,7 +140,7 @@ export default function PingPage() {
       Taro.reLaunch({ url: '/pages/chats/index' });
       return true;
     } catch (e) {
-      console.warn('[ping] ❌ 账号暗号校验未通过:', (e as Error).message);
+      logWarn('[ping] ❌ 账号暗号校验未通过:', (e as Error).message);
       if (timedOut) return false;
       return false;
     } finally {
@@ -148,7 +150,7 @@ export default function PingPage() {
         credBusyRef.current = false;
         setCredBusy(false);
       } else {
-        console.log('[ping] 🧹 账号暗号校验回调已过期，跳过 UI 状态写回');
+        logDbg('[ping] 🧹 账号暗号校验回调已过期，跳过 UI 状态写回');
       }
     }
   };
@@ -157,9 +159,9 @@ export default function PingPage() {
   const handleOpenBatchDiag = () => {
     const seed = inputValue.trim();
     saveBatchInput(seed);
-    console.log('[ping] 📦 打开批量诊断页，交接初始输入长度:', seed.length);
+    logDbg('[ping] 📦 打开批量诊断页，交接初始输入长度:', seed.length);
     Taro.navigateTo({ url: '/pages/batch-diag/index' }).catch((e) => {
-      console.error('[ping] ❌ 跳转批量诊断页失败:', e);
+      logErr('[ping] ❌ 跳转批量诊断页失败:', e);
       Taro.showToast({ title: '打开批量诊断失败', icon: 'none' });
     });
   };
@@ -169,23 +171,6 @@ export default function PingPage() {
   // getMenuButtonBoundingClientRect 在 H5 预览会 reject Promise（errMsg:
   // 暂时不支持 API），同步 try-catch 捕不到 → 泄漏成 "Uncaught Object"；
   // 故仅在微信端调用，H5 直接回退 96px 固定留白
-  const sysInfo = getWindowInfo();
-  const statusBarHeight = sysInfo.statusBarHeight ?? 20;
-  const isWeappEnv = Taro.getEnv() === Taro.ENV_TYPE.WEAPP;
-  const [capsuleRightPadding, setCapsuleRightPadding] = useState(96);
-  useEffect(() => {
-    if (!isWeappEnv) return;
-    try {
-      const rect = Taro.getMenuButtonBoundingClientRect();
-      const winW = sysInfo.windowWidth;
-      if (rect && typeof rect.left === 'number' && rect.left > 0 && winW > 0) {
-        setCapsuleRightPadding(Math.round(winW - rect.left + 8));
-      }
-    } catch (e) {
-      console.log('[ping] getMenuButtonBoundingClientRect 异常，回退固定留白');
-    }
-  }, [isWeappEnv]);
-  console.log('[ping] custom 导航栏生效，状态栏高度:', statusBarHeight, '胶囊右留白:', capsuleRightPadding);
 
   const targetHost = useRef('');
 
@@ -231,7 +216,7 @@ export default function PingPage() {
       // ⚠️ 登录次数只在这里打点：auth 事件（冷启动恢复会话、token 刷新、切后台回前台）
       // 一律不计数，只有用户主动用暗号进入聊天区才算一次登录（recordLastLogin 消费额度）。
       markSecretEntry();
-      console.log('[ping] 暗号进入聊天列表, reLaunch 到 chats（已打暗号进入点，本次计入登录统计）');
+      logDbg('[ping] 暗号进入聊天列表, reLaunch 到 chats（已打暗号进入点，本次计入登录统计）');
       Taro.reLaunch({ url: '/pages/chats/index' });
       return;
     }
@@ -244,14 +229,14 @@ export default function PingPage() {
       if (cred) {
         const ok = await signInAndEnterChats(cred.username, cred.password);
         if (ok) return;
-        console.log('[ping] 账号暗号未通过校验，按普通诊断输入处理');
+        logDbg('[ping] 账号暗号未通过校验，按普通诊断输入处理');
       }
       Taro.showToast({ title: '仅支持域名/IP/网址，可带端口', icon: 'none' });
       return;
     }
     if (target !== raw) {
       setInputValue(target);
-      console.log('[ping] 输入已归一化:', raw, '→', target);
+      logDbg('[ping] 输入已归一化:', raw, '→', target);
     }
 
     if (force) clearDiagnoseCache();
@@ -290,7 +275,7 @@ export default function PingPage() {
       saveDiagSnapshot(target, collected, extractPingMetrics(collected.ping));
       setHistory(getDiagHistory(target));
     } catch (e) {
-      console.warn('[ping] 历史留存异常:', e);
+      logWarn('[ping] 历史留存异常:', e);
     }
   };
 
@@ -299,7 +284,7 @@ export default function PingPage() {
   useDidShow(() => {
     const target = takeDeepDiagnoseTarget();
     if (!target) return;
-    console.log('[ping] 🎯 接收批量页下钻目标，回填主输入框（不自动发起诊断）:', target);
+    logDbg('[ping] 🎯 接收批量页下钻目标，回填主输入框（不自动发起诊断）:', target);
     setInputValue(target);
   });
 
@@ -328,7 +313,7 @@ export default function PingPage() {
    * Taro.pageScrollTo 驱动页面滚动；H5 额外直接 scrollTo 真实可滚容器兜底。 */
   const legendNavTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleLegendNav = (groupKey: string) => {
-    console.log('[ping] 图例点击跳转, 目标分组:', groupKey, 'started:', started);
+    logDbg('[ping] 图例点击跳转, 目标分组:', groupKey, 'started:', started);
     setLegendOpen(false);
     if (!started) {
       Taro.showToast({ title: '开始诊断后可跳转查看该项结果', icon: 'none' });
@@ -356,12 +341,12 @@ export default function PingPage() {
         };
         const applyScroll = (v: number) => {
           const val = Math.max(0, Math.round(v));
-          console.log('[ping] 应用滚动: scrollTop=', val);
+          logDbg('[ping] 应用滚动: scrollTop=', val);
           // 优先走 Taro 页面级滚动（两端一致）
           try {
             Taro.pageScrollTo({ scrollTop: val, duration: 300 });
           } catch (e) {
-            console.log('[ping] pageScrollTo异常:', e);
+            logDbg('[ping] pageScrollTo异常:', e);
           }
           if (!isWeapp) {
             const el = getScroller();
@@ -383,7 +368,7 @@ export default function PingPage() {
           const viewRect = Array.isArray(res) ? res[0] : null;
           const targetRect = Array.isArray(res) ? res[1] : null;
           if (!targetRect) {
-            console.log('[ping] 锚点测量失败(目标未命中),降级为向下滚动一屏:', !!viewRect);
+            logDbg('[ping] 锚点测量失败(目标未命中),降级为向下滚动一屏:', !!viewRect);
             const fh = viewRect?.height ?? 600;
             const cur = !isWeapp ? (window.scrollY || getScroller()?.scrollTop || 0) : 0;
             applyScroll(cur + fh * 0.8);
@@ -395,11 +380,11 @@ export default function PingPage() {
             ? window.scrollY || getScroller()?.scrollTop || 0
             : Math.max(0, -(viewRect?.top ?? 0));
           const next = current + offset - 4;
-          console.log('[ping] 跳转计算: 当前滚动量=', Math.round(current), '目标偏移=', Math.round(offset), '→ 新scrollTop=', Math.round(next));
+          logDbg('[ping] 跳转计算: 当前滚动量=', Math.round(current), '目标偏移=', Math.round(offset), '→ 新scrollTop=', Math.round(next));
           applyScroll(next);
         });
       } catch (e) {
-        console.log('[ping] 锚点导航异常:', e);
+        logDbg('[ping] 锚点导航异常:', e);
       }
     }, 150);
   };
@@ -419,16 +404,18 @@ export default function PingPage() {
       lines.push('全部检测项未发现失败或告警，目标网络链路整体正常');
     }
     const text = lines.join('\n');
-    console.log('[ping] 复制结论，文本长度:', text.length);
+    logDbg('[ping] 复制结论，文本长度:', text.length);
     Taro.setClipboardData({
       data: text,
       success: () => {
-        console.log('[ping] setClipboardData success');
+        logDbg('[ping] setClipboardData success');
         Taro.showToast({ title: '结论已复制', icon: 'success' });
       },
       fail: (err) => {
-        console.log('[ping] setClipboardData fail:', err, '→ 打开可选中文本降级弹层');
-        // 真机常见 errno 112：mp 后台「用户隐私保护指引」未声明「读取剪贴板」。
+        logDbg('[ping] setClipboardData fail:', err, '→ 打开可选中文本降级弹层');
+        // 管理员提示（仅日志，不进用户文案）：真机 errno 112 = 公众平台「用户隐私保护指引」
+        // 未声明「读取剪贴板」，补声明后可恢复一键复制。
+        logWarn('[ping] 剪贴板写入失败，管理员请检查公众平台隐私指引是否声明剪贴板:', err);
         // showModal 原生弹窗文字不可长按选中，故降级为页面内 <Text selectable> 弹层。
         setCopyFallbackText(text);
       },
@@ -449,11 +436,14 @@ export default function PingPage() {
 
   return (
     <ErrorBoundary route="pages/ping/index">
-    <View className={`min-h-screen bg-background flex flex-col px-4 py-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
-      {/* 标题（custom 导航栏下自绘；标题短，直接全屏居中，无需按胶囊留白） */}
-      <Text className="text-2xl font-bold text-foreground mb-1 text-center" style={{ paddingLeft: `${capsuleRightPadding}px`, paddingRight: `${capsuleRightPadding}px` }}>网络诊断台</Text>
-      <Text className="text-muted-foreground text-xs mb-5 text-center leading-relaxed">
+    <View className={`min-h-screen bg-background flex flex-col px-4 pb-6 ${themeClass}`}>
+      <OfflineBar />
+      <TopBar title="网络诊断台" variant="plain" />
+      <Text className="text-muted-foreground text-xs mb-1 text-center leading-relaxed">
         输入域名或IP，点击「开始全量诊断」，逐项检测并汇总根因与建议。
+      </Text>
+      <Text className="text-muted-foreground text-xs mb-5 text-center leading-relaxed">
+        仅检测自有或已获授权目标
       </Text>
 
       {/* 输入区 */}
@@ -470,7 +460,7 @@ export default function PingPage() {
         {/* 「账号+密码」暗号校验中的页面内提示（取代 Taro.showLoading，避免与 toast 抢同一原生层） */}
         {credBusy && (
           <View className="flex flex-row items-center mt-3">
-            <View className="i-lucide-loader-circle w-4 h-4 text-primary mr-2" />
+            <View className="i-lucide-loader-circle w-4 h-4 text-primary mr-2 animate-spin" />
             <Text className="text-muted-foreground text-xs leading-none">正在校验账号…</Text>
           </View>
         )}
@@ -487,7 +477,7 @@ export default function PingPage() {
       <View className="flex flex-row mb-4">
         {running ? (
           <View
-            className="flex-1 rounded-lg py-3 flex flex-row items-center justify-center mr-2 border border-destructive-border bg-destructive-soft"
+            className="flex-1 rounded-lg py-3 flex flex-row items-center justify-center mr-2 border border-destructive-border bg-destructive-soft active:opacity-60"
             onClick={handleStop}
           >
             <View className="i-lucide-square w-4 h-4 mr-1 text-destructive" />
@@ -497,7 +487,7 @@ export default function PingPage() {
           </View>
         ) : (
           <View
-            className="flex-1 bg-primary rounded-lg py-3 flex flex-row items-center justify-center mr-2"
+            className="flex-1 bg-primary rounded-lg py-3 flex flex-row items-center justify-center mr-2 active:opacity-60"
             onClick={() => handleDiagnose(false)}
           >
             <View className="i-lucide-play w-4 h-4 text-primary-foreground mr-1" />
@@ -506,8 +496,14 @@ export default function PingPage() {
         )}
         {/* 批量诊断按钮：浅色描边块，与主按钮的实心块形成主次层级 */}
         <View
-          className={`px-4 rounded-lg flex flex-row items-center justify-center border border-border bg-primary-soft ${running ? 'opacity-50' : ''}`}
-          onClick={() => !running && handleOpenBatchDiag()}
+          className={`px-4 rounded-lg flex flex-row items-center justify-center border border-border bg-primary-soft active:opacity-60 ${running ? 'opacity-50' : ''}`}
+          onClick={() => {
+            if (running) {
+              Taro.showToast({ title: '诊断进行中，请先停止或等待完成', icon: 'none' });
+              return;
+            }
+            handleOpenBatchDiag();
+          }}
         >
           <View className="i-lucide-list-checks w-4 h-4 text-primary mr-1" />
           <Text className="text-primary text-sm leading-none">批量诊断</Text>
@@ -517,7 +513,7 @@ export default function PingPage() {
       {/* 检测层级图例（可折叠；点击层级名锚点跳转到对应分组） */}
       <View className="bg-card border border-border rounded-lg mb-4">
         <View
-          className="flex flex-row items-center justify-between px-4 py-3"
+          className="flex flex-row items-center justify-between px-4 py-3 active:bg-muted"
           onClick={() => setLegendOpen(!legendOpen)}
         >
           <Text className="text-foreground text-xs font-bold">检测层级说明</Text>
@@ -529,8 +525,11 @@ export default function PingPage() {
         {legendOpen && (
           <View className="px-4 pb-4 space-y-2">
             {LAYER_LEGEND.map((l) => (
-              <View key={l.name} className="flex flex-row items-start py-2" onClick={() => handleLegendNav(l.groupKey)}>
-                <Text className="text-primary text-xs mr-2" style={{ minWidth: '72px' }}>{l.name} ›</Text>
+              <View key={l.name} className="flex flex-row items-center py-3 active:bg-muted" onClick={() => handleLegendNav(l.groupKey)}>
+                <View className="flex flex-row items-center mr-2 shrink-0" style={{ minWidth: '84px' }}>
+                  <Text className="text-primary text-xs">{l.name}</Text>
+                  <View className="i-lucide-chevron-right w-3 h-3 text-primary" />
+                </View>
                 <Text className="text-muted-foreground text-xs flex-1 leading-relaxed">{l.desc}</Text>
               </View>
             ))}
@@ -598,12 +597,12 @@ export default function PingPage() {
           /* 边框色为状态语义色（告警橙/成功绿），非中性边框；动态二选一走 inline var(--*-border) token（小程序不支持 bg/border 透明度简写） */
           <View
             className="bg-card border border-border rounded-lg p-4 mt-1"
-            style={{ borderColor: conclusion ? 'var(--warning-border, rgba(217, 119, 6, 0.4))' : 'var(--success-border, rgba(22, 163, 74, 0.4))' }}
+            style={{ borderColor: conclusion ? 'var(--warning-border, rgba(180, 83, 9, 0.4))' : 'var(--success-border, rgba(21, 128, 61, 0.4))' }}
           >
             <View className="flex flex-row items-center justify-between mb-2">
               <Text className="text-foreground text-sm font-bold">诊断结论</Text>
               <View className="flex flex-row items-center">
-                <View className="flex flex-row items-center px-3 py-2" catchMove onClick={handleCopyConclusion}>
+                <View className="flex flex-row items-center px-3 py-3 -my-2 active:opacity-60" catchMove onClick={handleCopyConclusion}>
                   <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
                   <Text className="text-muted-foreground text-xs">复制结论</Text>
                 </View>
@@ -622,10 +621,10 @@ export default function PingPage() {
                       <View className="flex flex-row items-center mb-1">
                         <View
                           className="w-2 h-2 rounded-full mr-2"
-                          style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}
+                          style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #b45309)' }}
                         />
                         <Text className="text-foreground text-xs font-bold mr-2">{iss.label}</Text>
-                        <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}>
+                        <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #b45309)' }}>
                           {iss.status === 'fail' ? '失败' : '告警'}
                         </Text>
                       </View>
@@ -700,7 +699,7 @@ export default function PingPage() {
           >
             <Text className="text-foreground text-sm font-bold block mb-1">自动复制失败，请长按下方文字复制</Text>
             <Text className="text-muted-foreground text-xs block mb-3 leading-relaxed">
-              小程序尚未开通剪贴板权限。如需恢复一键复制，请在微信公众平台「用户隐私保护指引」中添加「读取剪贴板」信息类型并填写用途。
+              当前无法自动复制到剪贴板，请长按下方文字手动复制。
             </Text>
             <View className="bg-secondary rounded-lg p-3">
               <ScrollView scrollY style={{ maxHeight: '50vh' }}>
@@ -709,7 +708,7 @@ export default function PingPage() {
                 </Text>
               </ScrollView>
             </View>
-            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center" onClick={() => setCopyFallbackText('')}>
+            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60" onClick={() => setCopyFallbackText('')}>
               <Text className="text-primary-foreground text-sm font-medium">关闭</Text>
             </View>
           </View>

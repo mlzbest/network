@@ -24,8 +24,8 @@ const STATUS_TEXT: Record<ItemStatus | 'none', string> = {
 function statusColor(s: ItemStatus | 'none'): string {
   // 语义 token（深色自动提亮）：消费者为 inline style，可直接吃 var()
   if (s === 'fail') return 'var(--destructive, #dc2626)';
-  if (s === 'warn') return 'var(--warning, #d97706)';
-  if (s === 'pass') return 'var(--success, #16a34a)';
+  if (s === 'warn') return 'var(--warning, #b45309)';
+  if (s === 'pass') return 'var(--success, #15803d)';
   return 'var(--muted-foreground, #64748b)';
 }
 
@@ -70,7 +70,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
     <View className="bg-card border border-border rounded-lg p-4 mt-1">
       <View className="flex flex-row items-center justify-between mb-2">
         <Text className="text-foreground text-sm font-bold">历史对比</Text>
-        <View className="flex flex-row items-center px-2 py-1" onClick={onClear}>
+        <View className="flex flex-row items-center px-3 py-3 -mr-2 active:opacity-60" onClick={onClear}>
           <View className="i-lucide-trash-2 w-3 h-3 text-muted-foreground mr-1" />
           <Text className="text-muted-foreground text-xs">清空</Text>
         </View>
@@ -84,7 +84,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
             {latest.avgMs !== undefined ? `${latest.avgMs}ms` : '--'}
           </Text>
           {prev && (
-            <Text className="text-xs" style={{ color: (latest.avgMs ?? 0) > (prev.avgMs ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)' }}>
+            <Text className="text-xs" style={{ color: (latest.avgMs ?? 0) > (prev.avgMs ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #15803d)' }}>
               较{idx === 1 ? '上次' : '所选'} {trendText(latest.avgMs, prev.avgMs, 'ms')}
             </Text>
           )}
@@ -95,7 +95,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
             {latest.lossPct !== undefined ? `${latest.lossPct}%` : '--'}
           </Text>
           {prev && (
-            <Text className="text-xs" style={{ color: (latest.lossPct ?? 0) > (prev.lossPct ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #16a34a)' }}>
+            <Text className="text-xs" style={{ color: (latest.lossPct ?? 0) > (prev.lossPct ?? 0) ? 'var(--destructive, #dc2626)' : 'var(--success, #15803d)' }}>
               较{idx === 1 ? '上次' : '所选'} {trendText(latest.lossPct, prev.lossPct, '%')}
             </Text>
           )}
@@ -143,7 +143,7 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
           >
             <Text className="text-muted-foreground text-xs mr-3" style={{ minWidth: '72px' }}>{relTimeLabel(h.at)}</Text>
             <Text className="text-foreground text-xs mr-3">{h.avgMs !== undefined ? `${h.avgMs}ms` : '--'}</Text>
-            <Text className="text-xs" style={{ color: fails > 0 ? 'var(--destructive, #dc2626)' : warns > 0 ? 'var(--warning, #d97706)' : 'var(--success, #16a34a)' }}>
+            <Text className="text-xs" style={{ color: fails > 0 ? 'var(--destructive, #dc2626)' : warns > 0 ? 'var(--warning, #b45309)' : 'var(--success, #15803d)' }}>
               {fails > 0 ? `${fails} 项失败` : warns > 0 ? `${warns} 项告警` : '全部正常'}
             </Text>
             {isLatest ? (

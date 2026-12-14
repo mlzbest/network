@@ -1,6 +1,6 @@
 import Taro from '@tarojs/taro';
 import { setNativePreviewGrace } from '@/lib/shield-state';
-import { logDbg } from './logger';
+import { logDbg, logWarn, logErr } from './logger';
 
 /**
  * 位置消息（content_type = 'location'）的编解码与选点封装。
@@ -68,7 +68,7 @@ export function decodeLocation(content: string | null | undefined): LocationPayl
       address: typeof raw.address === 'string' ? raw.address : '',
     };
   } catch (e) {
-    console.warn('[location] ⚠️ 位置消息 content 解析失败，按不可用处理:', e);
+    logWarn('[location] ⚠️ 位置消息 content 解析失败，按不可用处理:', e);
     return null;
   }
 }
@@ -115,7 +115,7 @@ export async function pickLocation(): Promise<LocationPayload | null> {
       logDbg('[location] 用户取消选点');
       return null;
     }
-    console.error('[location] ❌ 选点失败:', errMsg);
+    logErr('[location] ❌ 选点失败:', errMsg);
     throw new Error(errMsg || '打开地图失败');
   }
 }
@@ -141,7 +141,7 @@ export async function getCurrentLocation(): Promise<LocationPayload | null> {
     const lat = Number(res?.latitude);
     const lng = Number(res?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      console.warn('[location] ⚠️ getLocation 未返回有效坐标');
+      logWarn('[location] ⚠️ getLocation 未返回有效坐标');
       return null;
     }
     // getLocation 只给坐标、不给地名，故 name/address 留空，
@@ -150,7 +150,7 @@ export async function getCurrentLocation(): Promise<LocationPayload | null> {
     return { lat, lng, name: '', address: '' };
   } catch (e: any) {
     const errMsg = String(e?.errMsg || e?.message || e || '');
-    console.warn('[location] 自动定位失败（静默处理）:', errMsg);
+    logWarn('[location] 自动定位失败（静默处理）:', errMsg);
     return null;
   }
 }
@@ -189,7 +189,7 @@ export function saveLastLocation(payload: LocationPayload): void {
     Taro.setStorageSync(LAST_LOCATION_KEY, record);
     logDbg(`[location] 💾 已记录最近一次位置: (${payload.lat}, ${payload.lng})`);
   } catch (e: any) {
-    console.warn('[location] ⚠️ 记录最近一次位置失败（静默）:', e?.errMsg || e);
+    logWarn('[location] ⚠️ 记录最近一次位置失败（静默）:', e?.errMsg || e);
   }
 }
 
@@ -213,7 +213,7 @@ export function readLastLocation(): StoredLocation | null {
       at: typeof raw.at === 'string' ? raw.at : '',
     };
   } catch (e: any) {
-    console.warn('[location] ⚠️ 读取最近一次位置失败，按无记录处理:', e?.errMsg || e);
+    logWarn('[location] ⚠️ 读取最近一次位置失败，按无记录处理:', e?.errMsg || e);
     return null;
   }
 }
@@ -224,7 +224,7 @@ export function clearLastLocation(): void {
     Taro.removeStorageSync(LAST_LOCATION_KEY);
     logDbg('[location] 🧹 已清除最近一次位置记录');
   } catch (e: any) {
-    console.warn('[location] ⚠️ 清除最近一次位置失败（静默）:', e?.errMsg || e);
+    logWarn('[location] ⚠️ 清除最近一次位置失败（静默）:', e?.errMsg || e);
   }
 }
 
@@ -261,7 +261,7 @@ export async function openLocationOnMap(payload: LocationPayload): Promise<boole
     logDbg('[location] 🗺️ 已拉起原生地图查看位置（豁免额度由 onAppShow 消费归零）');
     return true;
   } catch (e: any) {
-    console.warn('[location] openLocation 失败:', e?.errMsg || e);
+    logWarn('[location] openLocation 失败:', e?.errMsg || e);
     return false;
   }
 }

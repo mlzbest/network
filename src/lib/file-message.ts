@@ -11,8 +11,8 @@ import { isH5 } from '@/lib/platform';
 import { uploadToSupabase, publicMediaUrl, getMimeType } from '@/lib/upload';
 import type { FileInput } from '@/lib/upload';
 import { setMediaPickerGrace, endMediaPickerGrace } from '@/lib/shield-state';
-import { logDbg } from './logger';
 import { resolveMediaUrl } from './signed-media';
+import { logWarn, logDbg } from './logger';
 
 /** 人类可读的文件大小（B / KB / MB，保留一位小数） */
 export function formatFileSize(bytes: number): string {
@@ -90,7 +90,7 @@ async function probeFileSize(url: string): Promise<number> {
       return len;
     }
   } catch (e) {
-    console.warn('[file] 体积探测失败(静默降级不显示大小):', e);
+    logWarn('[file] 体积探测失败(静默降级不显示大小):', e);
   }
   return 0;
 }
@@ -119,7 +119,7 @@ export async function openFileMessage(rawUrl: string, fileName: string): Promise
     const dl = await Taro.downloadFile({ url });
     Taro.hideLoading();
     if (dl.statusCode !== 200 || !dl.tempFilePath) {
-      console.warn('[file] 下载失败 statusCode=', dl.statusCode);
+      logWarn('[file] 下载失败 statusCode=', dl.statusCode);
       Taro.showToast({ title: '文件下载失败，请稍后重试', icon: 'none' });
       return;
     }
@@ -141,7 +141,7 @@ export async function openFileMessage(rawUrl: string, fileName: string): Promise
     if (/cancel/i.test(errMsg)) {
       logDbg('[file] 用户取消预览:', errMsg);
     } else {
-      console.warn('[file] 打开文件失败:', errMsg);
+      logWarn('[file] 打开文件失败:', errMsg);
       Taro.showToast({ title: '暂时无法打开该文件', icon: 'none' });
     }
   } finally {

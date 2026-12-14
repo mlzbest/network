@@ -57,6 +57,12 @@ section('健康检查');
 {
   const r = await api('GET', '/api/health');
   check('GET /api/health → 200 ok', r.status === 200 && r.body?.ok === true, r.body);
+  check(
+    'health checks 真查 db + 配置布尔齐全',
+    r.body?.checks?.db === true
+      && ['storage', 'mail', 'asr', 'amap', 'wx'].every((k) => typeof r.body?.checks?.[k] === 'boolean'),
+    r.body,
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -71,6 +77,13 @@ for (const name of ['alice', 'bob', 'carol']) {
     `注册 ${name} → 201 并签发 access_token`,
     r.status === 201 && typeof r.body?.data?.session?.access_token === 'string',
     r.body,
+  );
+  check(
+    `注册 ${name} → user.has_password=true 且不外泄 password_hash`,
+    r.body?.data?.user?.has_password === true
+      && r.body?.data?.session?.user?.has_password === true
+      && !('password_hash' in (r.body?.data?.user ?? {})),
+    r.body?.data?.user,
   );
   users[name] = {
     username,
@@ -121,6 +134,7 @@ section('登录与会话');
 {
   const r = await api('GET', '/api/auth/session', { token: users.alice.token });
   check('带 token 取会话 → session 非空', r.status === 200 && !!r.body?.data?.session, r.body);
+  check('会话 user.has_password=true（账密账号）', r.body?.data?.session?.user?.has_password === true, r.body?.data?.session?.user);
 }
 {
   const r = await api('GET', '/api/auth/session');
@@ -605,6 +619,7 @@ section('改密验旧密 + 登录限流');
     body: { password: 'newpass123', currentPassword: 'pass1234' },
   });
   check('改密当前密码正确 → 200', r3.status === 200, r3.body);
+  check('改密回 session.user.has_password=true', r3.body?.data?.session?.user?.has_password === true, r3.body?.data?.session?.user);
   const r4 = await api('POST', '/api/auth/login', {
     body: { email: users.carol.username, password: 'newpass123' },
   });
@@ -885,6 +900,218 @@ section('外部能力端点（net-diagnose/逆地理/步数/ASR 兼容路径）'
     body: { asr: true, audioUrl: 'https://evil.example.com/steal.m4a' },
   });
   check('ASR 非白名单 audioUrl → 400（未配供应商 503）', [400, 503].includes(asrBadUrl.status), asrBadUrl.body);
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+section('2.1.0 count/head + 数组 insert + not + 23505');
+{
+  const head = await db(users.alice.token, {
+    op: 'select', table: 'messages', columns: 'id', count: 'exact', head: true,
+    filters: [{ t: 'eq', c: 'conversation_id', v: convId }],
+  });
+  check('count exact + head → data=null 且 count 为真实条数',
+    head.body?.data === null && typeof head.body?.count === 'number' && head.body.count >= 1, head.body);
+  const paged = await db(users.alice.token, {
+    op: 'select', table: 'messages', columns: 'id', count: 'exact', limit: 1,
+    filters: [{ t: 'eq', c: 'conversation_id', v: convId }],
+  });
+  check('count exact 非 head → data 受 limit、count 为总数',
+    (paged.body?.data ?? []).length === 1 && paged.body?.count === head.body?.count, paged.body);
+  const notRevoked = await db(users.alice.token, {
+    op: 'select', table: 'messages', columns: 'id,revoked_at',
+    filters: [
+      { t: 'eq', c: 'conversation_id', v: convId },
+      { t: 'not', c: 'revoked_at', op: 'is', v: null },
+    ],
+  });
+  check('.not(revoked_at,is,null) → 只回已撤回行',
+    !notRevoked.body?.error && (notRevoked.body?.data ?? []).every((m) => m.revoked_at), notRevoked.body);
+
+  const msgs = await db(users.alice.token, {
+    op: 'select', table: 'messages', columns: 'id', limit: 2,
+    filters: [{ t: 'eq', c: 'conversation_id', v: convId }],
+  });
+  const ids = (msgs.body?.data ?? []).map((m) => m.id);
+  const arr = await db(users.alice.token, {
+    op: 'insert', table: 'message_deletes',
+    values: ids.map((id) => ({ message_id: id, user_id: users.alice.id })),
+  });
+  check('数组 insert message_deletes（清空聊天记录）→ 多行落库',
+    !arr.body?.error && (arr.body?.data ?? []).length === ids.length && ids.length > 0, arr.body);
+  const arrBad = await db(users.alice.token, {
+    op: 'insert', table: 'messages',
+    values: [{ conversation_id: convId, content: 'bulk-should-fail' }],
+  });
+  check('数组 insert messages → 收口拒绝', !!arrBad.body?.error, arrBad.body);
+  // 清理软删标记，不影响后续 purge 断言
+  await db(users.alice.token, {
+    op: 'delete', table: 'message_deletes',
+    filters: [{ t: 'in', c: 'message_id', v: ids }],
+  });
+
+  if (ids[0]) {
+    const first = await db(users.alice.token, {
+      op: 'insert', table: 'message_visibility',
+      values: { message_id: ids[0], user_id: users.alice.id },
+    });
+    const dup = await db(users.alice.token, {
+      op: 'insert', table: 'message_visibility',
+      values: { message_id: ids[0], user_id: users.alice.id },
+    });
+    check('唯一冲突 → error.code=23505（前端幂等判据）',
+      !first.body?.error && dup.body?.error?.code === '23505', dup.body);
+    await db(users.alice.token, {
+      op: 'delete', table: 'message_visibility',
+      filters: [{ t: 'eq', c: 'message_id', v: ids[0] }],
+    });
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+section('2.1.0 位置/在线隐私：会话对方可读、陌生人读不到');
+{
+  // 陌生人用新注册账号（carol 的 token 已被前序认证加固用例吊销）
+  const frankReg = await api('POST', '/api/auth/register', {
+    body: { username: `frank_${RUN}`, password: 'pass1234' },
+  });
+  const frank = { token: frankReg.body?.data?.session?.access_token };
+  await db(users.bob.token, {
+    op: 'update', table: 'profiles',
+    values: {
+      last_lat: 31.2304, last_lng: 121.4737,
+      last_location_at: new Date().toISOString(),
+      last_login_at: new Date().toISOString(),
+      presence_state: 'online', presence_at: new Date().toISOString(),
+    },
+    filters: [{ t: 'eq', c: 'id', v: users.bob.id }],
+  });
+  await db(users.bob.token, { op: 'insert', table: 'login_events', values: { user_id: users.bob.id } });
+  await db(users.bob.token, {
+    op: 'insert', table: 'user_location_history',
+    values: { user_id: users.bob.id, lat: 31.2304, lng: 121.4737, name: 'smoke-place' },
+  });
+  const cols = 'id,username,last_lat,last_lng,last_login_at,presence_state';
+  const asPeer = await db(users.alice.token, {
+    op: 'select', table: 'profiles', columns: cols, single: true,
+    filters: [{ t: 'eq', c: 'id', v: users.bob.id }],
+  });
+  check('会话对方读 bob 位置/在线 → 可见（check place 不受影响）',
+    asPeer.body?.data?.last_lat === 31.2304 && asPeer.body?.data?.presence_state === 'online', asPeer.body);
+  const asStranger = await db(frank.token, {
+    op: 'select', table: 'profiles', columns: cols, single: true,
+    filters: [{ t: 'eq', c: 'id', v: users.bob.id }],
+  });
+  check('陌生人（与 bob 无会话）读 bob 位置/在线 → 列被剥离',
+    asStranger.body?.data?.username === users.bob.username
+      && !('last_lat' in (asStranger.body?.data ?? {}))
+      && !('last_login_at' in (asStranger.body?.data ?? {}))
+      && !('presence_state' in (asStranger.body?.data ?? {})), asStranger.body);
+  const peerLogins = await db(users.alice.token, {
+    op: 'select', table: 'login_events', columns: 'logged_at', count: 'exact', head: true,
+    filters: [{ t: 'eq', c: 'user_id', v: users.bob.id }],
+  });
+  const strangerLogins = await db(frank.token, {
+    op: 'select', table: 'login_events', columns: 'logged_at', count: 'exact', head: true,
+    filters: [{ t: 'eq', c: 'user_id', v: users.bob.id }],
+  });
+  check('login_events：对方 count>0、陌生人 count=0',
+    peerLogins.body?.count >= 1 && strangerLogins.body?.count === 0,
+    { peer: peerLogins.body, stranger: strangerLogins.body });
+  const peerLoc = await db(users.alice.token, {
+    op: 'select', table: 'user_location_history', columns: 'lat,lng',
+    filters: [{ t: 'eq', c: 'user_id', v: users.bob.id }],
+  });
+  const strangerLoc = await db(frank.token, {
+    op: 'select', table: 'user_location_history', columns: 'lat,lng',
+    filters: [{ t: 'eq', c: 'user_id', v: users.bob.id }],
+  });
+  check('定位历史：对方可读、陌生人为空',
+    (peerLoc.body?.data ?? []).length >= 1 && (strangerLoc.body?.data ?? []).length === 0,
+    { peer: peerLoc.body, stranger: strangerLoc.body });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+section('2.1.0 数据导出 + 账号注销（匿名化）');
+{
+  const mk = async (name) => {
+    const r = await api('POST', '/api/auth/register', {
+      body: { username: `${name}_${RUN}`, password: 'pass1234' },
+    });
+    return { id: r.body?.data?.user?.id, token: r.body?.data?.session?.access_token, username: `${name}_${RUN}` };
+  };
+  const dave = await mk('dave');
+  const eve = await mk('eve');
+  const conv = await db(dave.token, {
+    op: 'insert', table: 'conversations', single: true,
+    values: { user1_id: dave.id, user2_id: eve.id },
+  });
+  const daveConv = conv.body?.data?.id;
+  await db(dave.token, {
+    op: 'insert', table: 'messages',
+    values: {
+      conversation_id: daveConv, content: `dave-hello-${RUN}`, content_type: 'image',
+      media_url: `/api/storage/public/chat-media/${dave.id}/x.jpg`,
+    },
+  });
+  await db(dave.token, {
+    op: 'insert', table: 'user_location_history',
+    values: { user_id: dave.id, lat: 30.1, lng: 120.2, name: 'dave-place' },
+  });
+  await db(dave.token, {
+    op: 'insert', table: 'user_we_run_steps',
+    values: { user_id: dave.id, day: '2026-12-14', steps: 12345 },
+  });
+  await db(dave.token, { op: 'insert', table: 'login_events', values: { user_id: dave.id } });
+
+  const exp = await api('GET', '/api/auth/export', { token: dave.token });
+  check('导出 → 资料/消息/位置/步数/登录事件齐全且无哈希',
+    exp.status === 200
+      && exp.body?.data?.profile?.username === dave.username
+      && !('password_hash' in (exp.body?.data?.profile ?? {}))
+      && (exp.body?.data?.messages ?? []).some((m) => m.content === `dave-hello-${RUN}` && m.direction === 'sent')
+      && (exp.body?.data?.location_history ?? []).length === 1
+      && (exp.body?.data?.steps ?? [])[0]?.steps === 12345
+      && (exp.body?.data?.login_events ?? []).length >= 1, exp.body?.data?.profile);
+  const expAnon = await api('GET', '/api/auth/export');
+  check('导出无 token → 401', expAnon.status === 401, expAnon.body);
+
+  const wrong = await api('POST', '/api/auth/delete-account', {
+    token: dave.token, body: { password: 'wrong-pass', confirm: 'DELETE_ACCOUNT' },
+  });
+  check('注销密码错误 → 401 且账号保留', wrong.status === 401, wrong.body);
+  const del = await api('POST', '/api/auth/delete-account', {
+    token: dave.token, body: { password: 'pass1234', confirm: 'DELETE_ACCOUNT' },
+  });
+  check('注销 → 200 deleted', del.status === 200 && del.body?.data?.deleted === true, del.body);
+
+  const relogin = await api('POST', '/api/auth/login', {
+    body: { email: dave.username, password: 'pass1234' },
+  });
+  check('注销后旧账号无法登录 → 401', relogin.status === 401, relogin.body);
+  const oldToken = await api('GET', '/api/auth/export', { token: dave.token });
+  check('注销后旧 token 失效 → 401', oldToken.status === 401, oldToken.body);
+
+  const eveMsgs = await db(eve.token, {
+    op: 'select', table: 'messages', columns: 'content,media_url,sender_id',
+    filters: [{ t: 'eq', c: 'conversation_id', v: daveConv }],
+  });
+  const kept = (eveMsgs.body?.data ?? []).find((m) => m.content === `dave-hello-${RUN}`);
+  check('对方会话记录保留、媒体引用已清',
+    !!kept && kept.media_url === null && kept.sender_id === dave.id, eveMsgs.body);
+  const eveView = await db(eve.token, {
+    op: 'select', table: 'profiles', single: true,
+    columns: 'id,username,nickname,last_lat,presence_state',
+    filters: [{ t: 'eq', c: 'id', v: dave.id }],
+  });
+  check('发送者匿名化为已注销用户且位置列为空',
+    eveView.body?.data?.nickname === '已注销用户'
+      && String(eveView.body?.data?.username ?? '').startsWith('deleted_')
+      && (eveView.body?.data?.last_lat ?? null) === null, eveView.body);
+  const eveLoc = await db(eve.token, {
+    op: 'select', table: 'user_location_history', columns: 'lat',
+    filters: [{ t: 'eq', c: 'user_id', v: dave.id }],
+  });
+  check('注销者位置历史已删（对方也读不到）', (eveLoc.body?.data ?? []).length === 0, eveLoc.body);
 }
 
 // ────────────────────────────────────────────────────────────────────────────

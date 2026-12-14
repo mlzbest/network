@@ -33,111 +33,17 @@ import { syncMySteps } from '@/api/steps';
 import PrivacyShield from '@/components/privacy-shield';
 import SignedImage from '@/components/signed-image';
 import { isShieldArmed, getArmedRoute, disarmShield } from '@/lib/shield-state';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn, logErr } from '@/lib/logger';
 import { clearChatsTabBadge, sumUnread, syncChatsTabBadge } from '@/lib/tabbar-badge';
 import ErrorBoundary from '@/components/error-boundary';
+import OfflineBar from '@/components/offline-bar';
 import { useThemeClass, useResolvedTheme } from '@/store/theme-store';
+import { formatTime, getSummaryThumbUrl, summarizeLastMessage, getDisplayName } from './format';
 
 
 // 本页 route（与 app.config.ts pages 一致），供 guard 做栈顶前台校验与代次归属
 const PAGE_ROUTE = 'pages/chats/index';
 
-function formatTime(dateStr: string | null): string {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  const h = String(d.getHours()).padStart(2, '0');
-  const m = String(d.getMinutes()).padStart(2, '0');
-  const hm = `${h}:${m}`;
-  const now = new Date();
-  const dayDiff = Math.floor(
-    (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() -
-      new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) /
-      86400000,
-  );
-  // 今天：时分；昨天：「昨天 HH:mm」；本周内（7天内）：「周X」；更早：月日（跨年带年份）
-  if (dayDiff <= 0) return hm;
-  if (dayDiff === 1) return `昨天 ${hm}`;
-  if (dayDiff < 7) {
-    const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    return weekNames[d.getDay()];
-  }
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return d.getFullYear() < now.getFullYear() ? `${d.getFullYear()}-${mm}-${dd}` : `${mm}-${dd}`;
-}
-
-/**
- * 会话列表最后一条消息摘要。
- * conversations.last_message 是发送时写入的冗余快照，非文字消息存的是类型占位符
- * （'[file]' / '[image]' / '[voice]' 等）。这里统一按 RPC 带回的 last_message_type
- * 重建可读文案：
- * - file → 「[文件] 真实文件名」（文件名取 last_visible_content）
- * - voice → 「[语音] 0:12」（时长来自语音消息 content，形如 '[12s]'，见 chat 页 handleUploadVoice）
- * - image → 「[图片]」（缩略图由渲染层用 last_message_media_url 单独画）、emoji → 「[表情]」
- * 其他类型（含 text）维持原快照口径；RPC 不可用时 type 缺失 → 对快照做占位符翻译兜底。
- */
-const TYPE_LABEL: Record<string, string> = {
-  image: '[图片]',
-  voice: '[语音]',
-  emoji: '[表情]',
-  // ⚠️ location 必须在这里登记：位置消息的 content 是 `{lat,lng,name,address}` 的 JSON 串，
-  //    漏登记会让会话列表直接把原始 JSON 渲染出来（用户会看到 {"lat":39.9,...} 这种脏数据）。
-  location: '[位置]',
-  // 暗号回执（where_ack）是纯信号消息，content 形如 `where_ack:<uuid>`。
-  // 它不该出现在会话列表摘要里——登记成空串，由 summarizeLastMessage 跳过该条取上一条。
-  where_ack: '',
-};
-
-/**
- * 语音时长串 → 'm:ss'。语音消息的 content 落库形态是 `[12s]`（秒数向上取整），
- * 也兼容历史里可能出现的裸数字/`12s`。解析不出来就返回空串，摘要退回纯 `[语音]`。
- */
-function formatVoiceDuration(raw?: string): string {
-  const m = /\[?(\d+(?:\.\d+)?)s?\]?/i.exec(raw || '');
-  if (!m) return '';
-  const total = Math.max(0, Math.round(Number(m[1])));
-  if (!Number.isFinite(total)) return '';
-  const mm = Math.floor(total / 60);
-  const ss = String(total % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
-}
-
-/**
- * 摘要行是否需要展示左侧缩略图（目前仅图片消息有 media_url 可用）。
- * 优先用服务端缩放好的小图地址（64×64），缺失时降级回原图直链——
- * 宁可多耗一点流量也不能让列表画不出图。
- */
-function getSummaryThumbUrl(item: ConversationWithPeer): string {
-  if (item.last_message_revoked) return '';
-  if (item.last_message_type !== 'image') return '';
-  return item.last_message_thumb_url || item.last_message_media_url || '';
-}
-
-function summarizeLastMessage(item: ConversationWithPeer): string {
-  const snap = item.last_message || '';
-  // 暗号回执（where_ack）是纯信号消息，不该出现在摘要里。
-  // ⚠️ 必须在最前面拦截：它的 content_type 是 'text'，会一路走到最后的 fallback
-  //    把 `where_ack:<uuid>` 原样显示在会话列表上（用户会看到一串内部协议串）。
-  if (snap.startsWith('where_ack:')) return '暂无消息';
-  if (item.last_message_type === 'file') {
-    // 优先 RPC 直出的真实文件名；缺失时退回快照（剥掉可能的 '[文件] ' 前缀）
-    const name = item.last_message_content || snap.replace(/^\[(?:file|文件)\]\s*/, '');
-    return `[文件] ${name || '文件'}`;
-  }
-  if (item.last_message_type === 'voice') {
-    const dur = formatVoiceDuration(item.last_message_content);
-    return dur ? `[语音] ${dur}` : TYPE_LABEL.voice;
-  }
-  const label = item.last_message_type ? TYPE_LABEL[item.last_message_type] : undefined;
-  if (label) return label;
-  // RPC 不可用（降级轮询/旧缓存快照）时，把英文占位符就地翻译，避免列表露出 [image]/[voice]
-  const fallback = snap.replace(/^\[(image|voice|emoji|location)\]$/, (_m, t) => TYPE_LABEL[t]);
-  return fallback || '暂无消息';
-}
-
-function getDisplayName(nickname: string | null, username: string | null): string {
-  return nickname || username || '微信用户';
-}
 
 // 在线判定与「最近在线/离线」文案统一抽到 @/lib/online-status（会话列表与聊天详情页共用同一口径）；
 // 登录明细时间格式化统一抽到 @/lib/login-time（两页 + 弹层共用）。
@@ -157,6 +63,8 @@ const ChatsPage = () => {
   const [pickerKeyword, setPickerKeyword] = useState('');
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
+  // 会话列表本地搜索（按对方昵称/用户名过滤，不发网络请求）
+  const [listKeyword, setListKeyword] = useState('');
   const hiddenClickTimerRef = useRef<any>(null);
   const pollingTimerRef = useRef<any>(null); // 降级轮询计时器(仅 Realtime 订阅失败时启用)
   const realtimeChannelRef = useRef<any>(null); // conversations 表 Realtime 通道（didShow 建、didHide 退）
@@ -455,7 +363,7 @@ const ChatsPage = () => {
         logDbg(`[chats] 👟 进页步数同步完成 today=${r.today} 明细${r.mine.length}天`);
       })
       .catch((e: any) => {
-        console.warn('[chats] ⚠️ 进页步数同步失败（静默，不影响列表）:', (e as Error)?.message || e);
+        logWarn('[chats] ⚠️ 进页步数同步失败（静默，不影响列表）:', (e as Error)?.message || e);
       });
 
     // ⑤ 在场状态：停留在会话列表页 = 在线。必须在 stale/遮挡弹回/超时退场分支
@@ -767,7 +675,7 @@ const ChatsPage = () => {
         fetchConversations();
       } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
         if (!realtimeChannelRef.current) return; // 已主动退订后的状态回调，忽略
-        console.warn('[chats] ⚠️ Realtime订阅异常:', status, '- 启动轮询降级方案');
+        logWarn('[chats] ⚠️ Realtime订阅异常:', status, '- 启动轮询降级方案');
         realtimeOkRef.current = false;
         startPolling();
       }
@@ -818,7 +726,7 @@ const ChatsPage = () => {
           supabase.from('conversation_deletes').select('conversation_id').eq('user_id', currentUser.id),
         ]);
         if (latestRes.error) {
-          console.error('[chats] 轮询查询失败:', latestRes.error);
+          logErr('[chats] 轮询查询失败:', latestRes.error);
           return;
         }
         const myDeletedSet = new Set(
@@ -827,7 +735,7 @@ const ChatsPage = () => {
             : ((deletedRes.data ?? []) as { conversation_id: string }[]).map((d) => d.conversation_id),
         );
         if (deletedRes.error) {
-          console.warn('[chats] ⚠️ 轮询查询本人删除标记失败，本次跳过软删过滤:', deletedRes.error.message);
+          logWarn('[chats] ⚠️ 轮询查询本人删除标记失败，本次跳过软删过滤:', deletedRes.error.message);
         }
         const latestConversations = (latestRes.data ?? []).filter((c) => !myDeletedSet.has(c.id));
         const hiddenCount = (latestRes.data ?? []).length - latestConversations.length;
@@ -912,7 +820,7 @@ const ChatsPage = () => {
           lastMessageAtMapRef.current = currentMap;
         }
       } catch (e) {
-        console.error('[chats] 轮询失败:', e);
+        logErr('[chats] 轮询失败:', e);
       }
     }, 10000); // 每10秒轮询一次
   };
@@ -936,7 +844,7 @@ const ChatsPage = () => {
                   bumpGuard(genRef.current); // 删除会话视为用户操作，重置 120 秒起点
                   Taro.showToast({ title: '已删除', icon: 'success', duration: 1500 });
                 } catch (e) {
-                  console.error('[chats] ❌ 删除会话异常:', e);
+                  logErr('[chats] ❌ 删除会话异常:', e);
                   Taro.showToast({ title: (e as Error).message || '删除失败', icon: 'none', duration: 3000 });
                 }
               }
@@ -983,21 +891,18 @@ const ChatsPage = () => {
     return null;
   }
 
-  if (!authLoaded) {
-    if (conversations.length === 0) {
-      return (
-        <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
-          <Text className="text-muted-foreground">加载中...</Text>
-        </View>
-      );
-    }
-    logDbg('[chats] ⚡ auth 未就绪但已有缓存快照，先渲染列表');
-  } else if (!loaded && loading && conversations.length === 0) {
+  const showLoading =
+    conversations.length === 0 && (!authLoaded || (!loaded && loading));
+  if (showLoading) {
     return (
-      <View className={`min-h-screen bg-background flex items-center justify-center ${themeClass}`}>
-        <Text className="text-muted-foreground">加载中...</Text>
+      <View className={`min-h-screen bg-background flex flex-col items-center justify-center gap-3 ${themeClass}`}>
+        <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
+        <Text className="text-muted-foreground text-sm">加载中...</Text>
       </View>
     );
+  }
+  if (!authLoaded && conversations.length > 0) {
+    logDbg('[chats] ⚡ auth 未就绪但已有缓存快照，先渲染列表');
   }
 
   // 联系人候选：排除自己 + 按显示名/用户名实时过滤。纯派生值，无 Hook 调用，
@@ -1010,6 +915,18 @@ const ChatsPage = () => {
         getDisplayName(p.nickname, p.username).toLowerCase().includes(pickerKeywordLower) ||
         (p.username ?? '').toLowerCase().includes(pickerKeywordLower)),
   );
+
+  const listKeywordLower = listKeyword.trim().toLowerCase();
+  const displayedConversations = !listKeywordLower
+    ? conversations
+    : conversations.filter((item) => {
+        const peerId = item.user1_id === user?.id ? item.user2_id : item.user1_id;
+        const peer = item.peer || profileById[peerId];
+        return (
+          getDisplayName(peer?.nickname ?? null, peer?.username ?? null).toLowerCase().includes(listKeywordLower) ||
+          (peer?.username ?? '').toLowerCase().includes(listKeywordLower)
+        );
+      });
 
   /** 打开选人弹层：先弹再拉数据，避免网络慢时「点了没反应」 */
   const handleStartChat = async () => {
@@ -1055,7 +972,8 @@ const ChatsPage = () => {
     <PrivacyShield>
     <View className={`min-h-screen bg-background ${themeClass}`}>
       {/* 调试信息:计时器状态改由 [chats]/[page-guard] 日志观测，不再渲染状态条 */}
-      <View className="flex flex-row items-center justify-between px-4 py-3 bg-card border-b border-border" style={{ paddingTop: `${statusBarHeight + 12}px`, paddingRight: `${capsuleRightPadding}px` }}>
+      <OfflineBar />
+      <View className="flex flex-row items-center justify-between px-4 bg-card border-b border-border" style={{ paddingTop: `${statusBarHeight + 4}px`, paddingRight: `${capsuleRightPadding}px`, minHeight: `${statusBarHeight + 48}px` }}>
         <View onClick={handleHiddenClick} className="cursor-pointer">
           <Text className="text-xl font-bold text-foreground">检测网络</Text>
         </View>
@@ -1065,11 +983,24 @@ const ChatsPage = () => {
             logDbg('[chats] 点击发起聊天按钮(+号, 已避开胶囊区)');
             handleStartChat();
           }}
-          className="active:opacity-60 px-4 py-1"
+          className="active:opacity-60 w-11 h-11 flex items-center justify-center shrink-0"
         >
           <View className="i-lucide-message-circle-plus w-6 h-6 text-primary" />
         </View>
       </View>
+
+      {conversations.length > 0 && (
+        <View className="px-4 py-2 bg-card border-b border-border">
+          <Input
+            className="w-full h-11 bg-secondary rounded-lg px-3 text-foreground text-sm border-0"
+            value={listKeyword}
+            confirmType="search"
+            onInput={(e) => { setListKeyword(e.detail.value); bumpGuard(genRef.current); }}
+            placeholder="搜索会话（昵称 / 用户名）"
+            placeholderClass="text-muted-foreground"
+          />
+        </View>
+      )}
 
       {loadError && conversations.length === 0 ? (
         <View className="flex flex-col items-center justify-center py-20">
@@ -1088,11 +1019,21 @@ const ChatsPage = () => {
       ) : conversations.length === 0 ? (
         <View className="flex flex-col items-center justify-center py-20">
           <View className="i-lucide-message-square w-16 h-16 text-muted-foreground" />
-          <Text className="text-muted-foreground mt-4">还没有记录，点右上角 + 新建一条</Text>
+          <Text className="text-muted-foreground mt-4">还没有会话</Text>
+          <View
+            className="mt-5 px-6 py-3 rounded-lg bg-primary active:opacity-60"
+            onClick={() => handleStartChat()}
+          >
+            <Text className="text-primary-foreground font-medium">新建会话</Text>
+          </View>
+        </View>
+      ) : displayedConversations.length === 0 ? (
+        <View className="flex flex-col items-center justify-center py-20">
+          <Text className="text-muted-foreground">没有匹配「{listKeyword.trim()}」的会话</Text>
         </View>
       ) : (
         <View>
-          {conversations.map((item) => {
+          {displayedConversations.map((item) => {
             const peerId = item.user1_id === user?.id ? item.user2_id : item.user1_id;
             // 优先接口 peer，回退全局资料 store（改资料后 store 最新；快照缺 peer 时也能出图）
             const storePeer = profileById[peerId];
@@ -1112,8 +1053,8 @@ const ChatsPage = () => {
                 {/* 会话内容。轻提示态给整行加一层极淡的绿色底（inline rgba，小程序下
                     透明度类名会丢，必须走 style），几秒后自动褪去，不遮挡任何可点区域。 */}
                 <View
-                  className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border"
-                  style={justOnlineIds.has(peerId) ? { backgroundColor: 'var(--success-soft, rgba(34, 197, 94, 0.08))' } : undefined}
+                  className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border active:bg-muted"
+                  style={justOnlineIds.has(peerId) ? { backgroundColor: 'var(--success-soft, rgba(21, 128, 61, 0.08))' } : undefined}
                   onClick={() => handleOpenChat(item)}
                 >
                   {/* 外层不裁剪、仅做定位；头像单独放一个 overflow-hidden 圆容器（避免角标被圆形裁剪切掉） */}
@@ -1145,7 +1086,7 @@ const ChatsPage = () => {
                     {(item.unread_count ?? 0) > 0 && (
                       <View
                         className="absolute bottom-0 right-0 rounded-full flex items-center justify-center px-1"
-                        style={{ backgroundColor: 'var(--destructive, #ef4444)', minWidth: '18px', height: '18px' }}
+                        style={{ backgroundColor: 'var(--destructive, #dc2626)', minWidth: '18px', height: '18px' }}
                       >
                         <Text className="text-destructive-foreground leading-none" style={{ fontSize: '10px' }}>
                           {(item.unread_count ?? 0) > 99 ? '99+' : item.unread_count}
@@ -1189,7 +1130,7 @@ const ChatsPage = () => {
                   <View className="flex-1 min-w-0">
                     <View className="flex items-center justify-between">
                       <View className="flex items-center gap-2 min-w-0">
-                        <Text className="text-foreground font-medium block">{name}</Text>
+                        <Text className="text-foreground font-medium block truncate">{name}</Text>
                         {/* 需求：对方刚由离线变为在线时，名字旁挂一枚小标签（几秒后自动消失）。
                             放在名字右侧而非整行浮层——不遮挡摘要/时间，也不影响任何点击热区。 */}
                         {justOnlineIds.has(peerId) && (
@@ -1346,14 +1287,16 @@ const ChatsPage = () => {
           >
             <View className="flex items-center justify-between px-4 py-3 border-b border-border">
               <Text className="text-foreground font-medium">选择联系人</Text>
-              <View className="active:opacity-60 px-2" onClick={closePicker}>
+              <View className="active:opacity-60 px-3 py-3 -mr-2" onClick={closePicker}>
                 <Text className="text-muted-foreground text-sm">取消</Text>
               </View>
             </View>
 
             <View className="px-4 py-2">
               <Input
-                className="w-full h-10 bg-secondary rounded-lg px-3 text-foreground text-sm border-0"
+                className="w-full h-11 bg-secondary rounded-lg px-3 text-foreground text-sm border-0"
+                confirmType="search"
+                cursorSpacing={80}
                 value={pickerKeyword}
                 onInput={(e) => setPickerKeyword(e.detail.value)}
                 placeholder="搜索用户名 / 昵称"

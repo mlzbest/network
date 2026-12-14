@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ErrorBoundary from '@/components/error-boundary';
 import PrivacyShield from '@/components/privacy-shield';
 import { useResolvedTheme, useThemeClass, type ResolvedTheme } from '@/store/theme-store';
+import TopBar from '@/components/top-bar';
+import OfflineBar from '@/components/offline-bar';
 import {
   backfillLocationNames,
   listAllLocationHistory,
@@ -13,7 +15,6 @@ import {
 } from '@/api/profiles';
 import { formatCheckTime, type CheckTrackPoint } from '@/lib/check-command';
 import { cstDayKey, toMapPoints, trackBounds } from '@/lib/location-track';
-import { getWindowInfo } from '@/lib/system-info';
 import { logDbg, logWarn } from '@/lib/logger';
 import dotPin from '../../assets/track-dot.png';
 
@@ -198,26 +199,7 @@ export default function LocationTrackPage() {
   const resolvedTheme = useResolvedTheme();
   const sideColors = SIDE_COLORS[resolvedTheme];
   const router = useRouter();
-  const sysInfo = getWindowInfo();
-  const statusBarHeight = sysInfo.statusBarHeight ?? 20;
   const isWeappEnv = Taro.getEnv() === Taro.ENV_TYPE.WEAPP;
-
-  // 胶囊右留白 = 屏宽 - 胶囊左缘 + 8px，保证标题不被胶囊压住。
-  // getMenuButtonBoundingClientRect 在 H5 会 reject Promise（同步 try-catch 捕不到，
-  // 会泄漏成 Uncaught），故仅微信端调用，H5 回退固定留白。
-  const [capsuleRightPadding, setCapsuleRightPadding] = useState(96);
-  useEffect(() => {
-    if (!isWeappEnv) return;
-    try {
-      const rect = Taro.getMenuButtonBoundingClientRect();
-      const winW = sysInfo.windowWidth;
-      if (rect && typeof rect.left === 'number' && rect.left > 0 && winW > 0) {
-        setCapsuleRightPadding(Math.round(winW - rect.left + 8));
-      }
-    } catch (e) {
-      logDbg('[location-track] getMenuButtonBoundingClientRect 异常，回退固定留白', e);
-    }
-  }, [isWeappEnv]);
 
   // URL 参数：peerId / meId / start / end / peerName（全部 encodeURIComponent 过）
   const params = useMemo(() => {
@@ -620,25 +602,17 @@ export default function LocationTrackPage() {
   return (
     <ErrorBoundary route="pages/location-track/index">
       <PrivacyShield>
-        <View
-          className={`min-h-screen bg-background flex flex-col ${themeClass}`}
-          style={{ paddingTop: `${statusBarHeight + 12}px` }}
-        >
-          {/* 顶栏：返回 + 标题（custom 导航栏自绘，右侧做胶囊避让） */}
-          <View
-            className="flex flex-row items-center px-4 mb-2"
-            style={{ paddingRight: `${capsuleRightPadding}px` }}
-          >
-            <View
-              className="mr-2"
-              onClick={() => {
+        <View className={`min-h-screen bg-background flex flex-col ${themeClass}`}>
+          <OfflineBar />
+          <View className="px-4">
+            <TopBar
+              title="地点对比"
+              variant="plain"
+              onBack={() => {
                 logDbg('[location-track] 点击返回');
                 Taro.navigateBack().catch(() => Taro.reLaunch({ url: '/pages/ping/index' }));
               }}
-            >
-              <View className="i-lucide-chevron-left w-6 h-6 text-foreground" />
-            </View>
-            <Text className="text-xl font-bold text-foreground flex-1">地点对比</Text>
+            />
           </View>
 
           {/* 区间说明 */}
@@ -652,7 +626,8 @@ export default function LocationTrackPage() {
 
           {/* 主体：加载 / 失败 / 空态 / 地图 + 清单 */}
           {loading && (
-            <View className="px-4 py-10 flex items-center justify-center">
+            <View className="px-4 py-10 flex flex-col items-center justify-center gap-3">
+              <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
               <Text className="text-muted-foreground text-xs">正在查询地点…</Text>
             </View>
           )}
@@ -661,7 +636,7 @@ export default function LocationTrackPage() {
             <View className="mx-4 p-4 rounded-lg border border-border">
               <Text className="text-xs text-destructive leading-relaxed">{error}</Text>
               <View
-                className="mt-3 flex flex-row items-center justify-center py-2 rounded-md border border-border"
+                className="mt-3 flex flex-row items-center justify-center py-3 rounded-md border border-border active:bg-muted"
                 onClick={() => void load()}
               >
                 <View className="i-lucide-refresh-cw w-3 h-3 text-muted-foreground mr-1" />

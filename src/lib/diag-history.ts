@@ -10,7 +10,7 @@
  */
 import Taro from '@tarojs/taro';
 import type { DiagnoseResult, ItemStatus, ServerItemKey } from '@/api/net-diagnose';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 const STORE_KEY = 'net_diag_history_v1';
 const MAX_PER_TARGET = 20;
@@ -40,7 +40,7 @@ function readAll(): HistoryMap {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     return raw as HistoryMap;
   } catch (e) {
-    console.warn('[diag-history] 读取失败:', e);
+    logWarn('[diag-history] 读取失败:', e);
     return {};
   }
 }
@@ -59,7 +59,7 @@ function writeAll(map: HistoryMap): void {
     }
     Taro.setStorageSync(STORE_KEY, map);
   } catch (e) {
-    console.warn('[diag-history] 写入失败（不影响本次诊断结果）:', e);
+    logWarn('[diag-history] 写入失败（不影响本次诊断结果）:', e);
   }
 }
 

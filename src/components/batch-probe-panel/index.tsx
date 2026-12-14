@@ -188,8 +188,8 @@ interface SendConfirmState {
 function statusColor(s: ItemStatus | 'waiting'): string {
   // 语义 token（深色自动提亮）：消费者均为 inline style，可直接吃 var()
   if (s === 'fail') return 'var(--destructive, #dc2626)';
-  if (s === 'warn') return 'var(--warning, #d97706)';
-  if (s === 'pass') return 'var(--success, #16a34a)';
+  if (s === 'warn') return 'var(--warning, #b45309)';
+  if (s === 'pass') return 'var(--success, #15803d)';
   return 'var(--muted-foreground, #64748b)';
 }
 
@@ -1780,7 +1780,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               hasSubCommand ? 'flex-none' : 'flex-[2]'
             }`}
           >
-            <Text className="text-foreground text-sm font-medium flex-1 overflow-hidden">{COMMAND_LABELS[cmdIndex]}</Text>
+            <Text className="text-foreground text-sm font-medium flex-1 truncate">{COMMAND_LABELS[cmdIndex]}</Text>
             <View className="i-lucide-chevron-down w-4 h-4 text-muted-foreground ml-1" />
           </View>
         </Picker>
@@ -1809,7 +1809,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               className="bg-secondary rounded-lg px-3 py-4 flex flex-row items-center justify-between mr-1 flex-none"
               style={{ width: `${checkSubWidth}px` }}
             >
-              <Text className="text-foreground text-sm font-medium flex-1 overflow-hidden">
+              <Text className="text-foreground text-sm font-medium flex-1 truncate">
                 {CHECK_SUB_LABELS[checkSubIndex]}
               </Text>
               <View className="i-lucide-chevron-down w-4 h-4 text-muted-foreground ml-1" />
@@ -1841,7 +1841,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
           {SEND_MEDIA_KINDS.filter((k) => k !== 'text').map((kind) => (
             <View
               key={kind}
-              className="bg-secondary rounded-lg px-3 py-2 mr-2"
+              className="bg-secondary rounded-lg px-3 py-3 mr-2 active:opacity-60"
               onClick={() => handlePickMediaKind(kind)}
             >
               <Text className="text-foreground text-xs leading-none">{SEND_MEDIA_LABELS[kind]}</Text>
@@ -1853,15 +1853,15 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
       <View className="flex flex-row mb-1">
         {pending || checkRunning ? (
           <View
-            className="flex-1 rounded-lg py-3 flex items-center justify-center border border-destructive-border bg-destructive-soft"
+            className="flex-1 rounded-lg py-3 flex items-center justify-center border border-destructive-border bg-destructive-soft active:opacity-60"
             onClick={handleStop}
           >
             <Text className="text-sm font-medium leading-none text-destructive">
-              {checkRunning ? '查询中…' : '停止'}
+              {checkRunning ? '查询中… 点击停止' : '停止'}
             </Text>
           </View>
         ) : (
-          <View className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center" onClick={handleStart}>
+          <View className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60" onClick={handleStart}>
             <Text className="text-primary-foreground font-medium text-sm leading-none">开始测试</Text>
           </View>
         )}
@@ -1872,8 +1872,8 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
         <View
           className="mt-3 rounded-lg px-3 py-3 border"
           style={{
-            borderColor: checkResult.ok ? 'var(--success-border, rgba(22, 163, 74, 0.4))' : 'var(--destructive-border, rgba(220, 38, 38, 0.4))',
-            backgroundColor: checkResult.ok ? 'var(--success-soft, rgba(22, 163, 74, 0.08))' : 'var(--destructive-soft, rgba(220, 38, 38, 0.08))',
+            borderColor: checkResult.ok ? 'var(--success-border, rgba(21, 128, 61, 0.4))' : 'var(--destructive-border, rgba(220, 38, 38, 0.4))',
+            backgroundColor: checkResult.ok ? 'var(--success-soft, rgba(21, 128, 61, 0.08))' : 'var(--destructive-soft, rgba(220, 38, 38, 0.08))',
           }}
         >
           <View className="flex flex-row items-center justify-between mb-2">
@@ -1896,7 +1896,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
                 </Text>
               )}
             </View>
-            <View className="px-2 py-1" onClick={() => setCheckResult(null)}>
+            <View className="px-3 py-3 -mr-2 active:opacity-60" onClick={() => setCheckResult(null)}>
               <Text className="text-muted-foreground text-xs">关闭</Text>
             </View>
           </View>
@@ -1969,7 +1969,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
                  保持同一页面内操作按钮观感一致。 */}
           <View className="flex flex-row items-center justify-end mt-2">
             <View
-              className="flex flex-row items-center px-2 py-1 rounded-md border border-border"
+              className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted"
               onClick={handleCopyCheckResult}
             >
               <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
@@ -1977,7 +1977,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             </View>
             {checkResult.coords && (
               <View
-                className="flex flex-row items-center px-2 py-1 rounded-md border border-border ml-2"
+                className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
                 onClick={() => handleOpenMap(checkResult.coords!)}
               >
                 <View className="i-lucide-map-pin w-3 h-3 text-muted-foreground mr-1" />
@@ -1990,7 +1990,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               (checkResult.track.mine.length + checkResult.track.peer.length >= 1 ||
                 Boolean(checkResult.track.fallbackMine || checkResult.track.fallbackPeer)) && (
                 <View
-                  className="flex flex-row items-center px-2 py-1 rounded-md border border-border ml-2"
+                  className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
                   onClick={handleOpenTrack}
                 >
                   <View className="i-lucide-map-pin w-3 h-3 text-muted-foreground mr-1" />
@@ -1999,7 +1999,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               )}
             {checkResult.coords && (
               <View
-                className="flex flex-row items-center px-2 py-1 rounded-md border border-border ml-2"
+                className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
                 onClick={() => handleCopyCoords(checkResult.coords!)}
               >
                 <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
@@ -2021,11 +2021,11 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             onRetry={handleRetry}
           />
           <View className="flex flex-row items-center justify-end mt-1">
-            <View className="flex flex-row items-center px-2 py-1 rounded-md border border-border" onClick={handleCopy}>
+            <View className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted" onClick={handleCopy}>
               <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
               <Text className="text-muted-foreground text-xs">复制结果</Text>
             </View>
-            <View className="px-2 py-1 ml-2" onClick={() => onDeepDiagnose(normalizeTarget(target) ?? target)}>
+            <View className="px-3 py-3 ml-1 active:opacity-60" onClick={() => onDeepDiagnose(normalizeTarget(target) ?? target)}>
               <Text className="text-primary text-xs">全量诊断</Text>
             </View>
           </View>
@@ -2056,13 +2056,13 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             </Text>
             <View className="flex flex-row">
               <View
-                className="flex-1 rounded-lg py-3 flex items-center justify-center border border-border mr-2"
+                className="flex-1 rounded-lg py-3 flex items-center justify-center border border-border mr-2 active:bg-muted"
                 onClick={cancelVoiceRecord}
               >
                 <Text className="text-muted-foreground text-sm font-medium leading-none">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={stopVoiceRecord}
               >
                 <Text className="text-primary-foreground text-sm font-medium leading-none">停止</Text>
@@ -2143,13 +2143,13 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
 
             <View className="flex flex-row mt-4">
               <View
-                className="flex-1 rounded-lg py-3 flex items-center justify-center border border-border mr-2"
+                className="flex-1 rounded-lg py-3 flex items-center justify-center border border-border mr-2 active:bg-muted"
                 onClick={cancelSend}
               >
                 <Text className="text-muted-foreground text-sm font-medium leading-none">取消</Text>
               </View>
               <View
-                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+                className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
                 onClick={confirmSend}
               >
                 <Text className="text-primary-foreground text-sm font-medium leading-none">确认发送</Text>
@@ -2172,7 +2172,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
           >
             <Text className="text-foreground text-sm font-bold block mb-1">自动复制失败，请长按下方文字复制</Text>
             <Text className="text-muted-foreground text-xs block mb-3 leading-relaxed">
-              小程序尚未开通剪贴板权限。如需恢复一键复制，请在微信公众平台「用户隐私保护指引」中添加「读取剪贴板」信息类型并填写用途。
+              当前无法自动复制到剪贴板，请长按下方文字手动复制。
             </Text>
             <View className="bg-secondary rounded-lg p-3">
               <ScrollView scrollY style={{ maxHeight: '50vh' }}>
@@ -2181,7 +2181,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
                 </Text>
               </ScrollView>
             </View>
-            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center" onClick={() => setCopyFallbackText('')}>
+            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60" onClick={() => setCopyFallbackText('')}>
               <Text className="text-primary-foreground text-sm font-medium">关闭</Text>
             </View>
           </View>

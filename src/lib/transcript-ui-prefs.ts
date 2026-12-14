@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import { logWarn } from './logger';
 
 /**
  * 语音转写块的界面偏好（字号 + 展开记忆）。
@@ -41,7 +42,7 @@ export function readTranscriptFontScale(): TranscriptFontScale {
     const v = Taro.getStorageSync(FONT_KEY);
     return FONT_ORDER.includes(v as TranscriptFontScale) ? (v as TranscriptFontScale) : FALLBACK_FONT;
   } catch (e) {
-    console.warn('[transcript-prefs] 读取字号失败:', e);
+    logWarn('[transcript-prefs] 读取字号失败:', e);
     return FALLBACK_FONT;
   }
 }
@@ -51,7 +52,7 @@ export function writeTranscriptFontScale(scale: TranscriptFontScale): void {
   try {
     Taro.setStorageSync(FONT_KEY, scale);
   } catch (e) {
-    console.warn('[transcript-prefs] 写入字号失败:', e);
+    logWarn('[transcript-prefs] 写入字号失败:', e);
   }
 }
 
@@ -62,7 +63,7 @@ export function readExpandedIds(uid: string | undefined | null): Set<string> {
     const v = Taro.getStorageSync(expandKey(uid));
     return Array.isArray(v) ? new Set(v.filter((x) => typeof x === 'string')) : new Set();
   } catch (e) {
-    console.warn('[transcript-prefs] 读取展开记忆失败:', e);
+    logWarn('[transcript-prefs] 读取展开记忆失败:', e);
     return new Set();
   }
 }
@@ -78,6 +79,6 @@ export function writeExpandedIds(uid: string | undefined | null, ids: Set<string
   try {
     Taro.setStorageSync(expandKey(uid), Array.from(ids));
   } catch (e) {
-    console.warn('[transcript-prefs] 写入展开记忆失败:', e);
+    logWarn('[transcript-prefs] 写入展开记忆失败:', e);
   }
 }

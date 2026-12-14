@@ -8,7 +8,7 @@
  * take 后即焚：避免下次正常进入批量诊断页时误带旧输入。
  */
 import Taro from '@tarojs/taro';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 const HANDOFF_KEY = 'net_diag_batch_input_v1';
 /** 批量页「详情」下钻要全量诊断的目标，由 ping 页在 useDidShow 时取走 */
@@ -19,7 +19,7 @@ export function saveBatchInput(text: string): void {
     Taro.setStorageSync(HANDOFF_KEY, text);
     logDbg(`[batch-handoff] 📦 已暂存批量诊断初始输入，长度 ${text.length}`);
   } catch (e) {
-    console.warn('[batch-handoff] 暂存失败（批量页将回退空输入）:', e);
+    logWarn('[batch-handoff] 暂存失败（批量页将回退空输入）:', e);
   }
 }
 
@@ -32,7 +32,7 @@ export function takeBatchInput(): string {
     logDbg(`[batch-handoff] 📥 取出批量诊断初始输入并焚毁，长度 ${raw.length}`);
     return raw;
   } catch (e) {
-    console.warn('[batch-handoff] 读取失败:', e);
+    logWarn('[batch-handoff] 读取失败:', e);
     return '';
   }
 }
@@ -43,7 +43,7 @@ export function saveDeepDiagnoseTarget(target: string): void {
     Taro.setStorageSync(DEEP_TARGET_KEY, target);
     logDbg(`[batch-handoff] 🔬 已暂存下钻全量诊断目标: ${target}`);
   } catch (e) {
-    console.warn('[batch-handoff] 下钻目标暂存失败:', e);
+    logWarn('[batch-handoff] 下钻目标暂存失败:', e);
   }
 }
 
@@ -56,7 +56,7 @@ export function takeDeepDiagnoseTarget(): string {
     logDbg(`[batch-handoff] 🎯 取出下钻全量诊断目标并焚毁: ${raw}`);
     return raw;
   } catch (e) {
-    console.warn('[batch-handoff] 下钻目标读取失败:', e);
+    logWarn('[batch-handoff] 下钻目标读取失败:', e);
     return '';
   }
 }

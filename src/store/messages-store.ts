@@ -4,7 +4,7 @@ import * as messagesApi from '@/api/messages';
 import * as conversationsApi from '@/api/conversations';
 import type { Message, MessageType } from '@/api/messages';
 import { useAuthStore } from './auth-store';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn, logErr } from '../lib/logger';
 
 /** 发送失败后暂存的重发载荷（仅内存态，页面刷新即失效；重发成功后移除） */
 export interface FailedPayload {
@@ -72,7 +72,7 @@ const writeTombstone = (uid: string, messageId: string) => {
     const arr = Array.from(set).slice(-500);
     Taro.setStorageSync(DEL_TOMBSTONES_KEY(uid), arr);
   } catch (e) {
-    console.warn('[messages-store] 写入软删除墓碑失败:', e);
+    logWarn('[messages-store] 写入软删除墓碑失败:', e);
   }
 };
 
@@ -243,7 +243,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         set({ messages: list, conversationId });
       }
     } catch (e) {
-      console.warn('[messages-store] 读取消息缓存失败:', e);
+      logWarn('[messages-store] 读取消息缓存失败:', e);
     }
   },
 
@@ -288,7 +288,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
           try {
             Taro.setStorageSync(MSG_CACHE_KEY(user.id, conversationId), merged.slice(-MSG_CACHE_LIMIT));
           } catch (e) {
-            console.warn('[messages-store] 写入消息缓存失败:', e);
+            logWarn('[messages-store] 写入消息缓存失败:', e);
           }
           return;
         }
@@ -323,10 +323,10 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       try {
         Taro.setStorageSync(MSG_CACHE_KEY(user.id, conversationId), merged.slice(-MSG_CACHE_LIMIT));
       } catch (e) {
-        console.warn('[messages-store] 写入消息缓存失败:', e);
+        logWarn('[messages-store] 写入消息缓存失败:', e);
       }
     } catch (e) {
-      console.error('[messages-store] 查询消息失败:', e);
+      logErr('[messages-store] 查询消息失败:', e);
       // 仅在「完全没有可展示数据」时才置错误态：若已有本地快照/历史消息在屏，
       // 刷新失败不该用全屏错误盖掉用户已能看到的内容（静默保留旧列表）。
       if (get().messages.length === 0) set({ loadError: true });
@@ -363,7 +363,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       logDbg(`[messages-store] ⬆️ 加载更早消息 +${older.length} 条(原始${raw.length})，当前共 ${get().messages.length} 条`);
       return older.length;
     } catch (e) {
-      console.warn('[messages-store] 加载更早消息失败:', e);
+      logWarn('[messages-store] 加载更早消息失败:', e);
       Taro.showToast({ title: '加载历史消息失败', icon: 'none' });
       return 0;
     } finally {
@@ -410,7 +410,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       // 误报成网络故障，也省掉一次注定失败的请求。
       const authState = useAuthStore.getState();
       if (authState.bootstrapped) {
-        console.warn(`[messages-store] ⛔ auth 仍为本地缓存过渡态(无 token)，拦截发送 conversationId=${conversationId}`);
+        logWarn(`[messages-store] ⛔ auth 仍为本地缓存过渡态(无 token)，拦截发送 conversationId=${conversationId}`);
         throw new Error('登录状态尚未就绪，请稍候重试');
       }
       const message = await messagesApi.sendMessage(
@@ -432,7 +432,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       try {
         Taro.setStorageSync(MSG_CACHE_KEY(user.id, conversationId), get().messages.slice(-MSG_CACHE_LIMIT));
       } catch (e) {
-        console.warn('[messages-store] 发送后写入消息缓存失败:', e);
+        logWarn('[messages-store] 发送后写入消息缓存失败:', e);
       }
       // 更新会话最后消息（不阻塞发送）。文字类型由数据库触发器自动维护
       // （INSERT 触发器写 last_message=NEW.content），无需额外 API 调用；
@@ -441,13 +441,13 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         const summary = lastMessageLabel(contentType, content);
         logDbg(`[messages-store] 🏷️ 会话摘要写入: type=${contentType} → "${summary}"`);
         conversationsApi.updateLastMessage(conversationId, summary).catch((e) => {
-          console.warn('[messages-store] 更新会话最后消息失败:', e);
+          logWarn('[messages-store] 更新会话最后消息失败:', e);
         });
       }
       return message;
     } catch (err) {
       // 失败：保留占位行 + 记录失败标记与载荷，页面据此显示红色感叹号
-      console.warn(`[messages-store] ⚠️ 发送失败，已保留占位 ${tempId} 可重发:`, err);
+      logWarn(`[messages-store] ⚠️ 发送失败，已保留占位 ${tempId} 可重发:`, err);
       const nextSending = new Set(get().sendingIds);
       nextSending.delete(tempId);
       set({
@@ -523,7 +523,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     const authState = useAuthStore.getState();
     if (authState.bootstrapped) {
       // 过渡态无 token：整批标记失败（与 sendMessage 的拦截语义一致），不发注定被 RLS 挡掉的请求
-      console.warn('[messages-store] ⛔ auth 仍为过渡态，批量图片发送已拦截');
+      logWarn('[messages-store] ⛔ auth 仍为过渡态，批量图片发送已拦截');
       urls.forEach((u, i) => markImageFailed(i, u, '登录状态尚未就绪，请稍候重试'));
       result.failedTempIds = tempIds.slice();
       return result;
@@ -545,7 +545,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
           [tempId]: { content: '[图片]', contentType: 'image', mediaUrl: url, replyTo: index === 0 ? replyTo : undefined },
         },
       });
-      console.warn(`[messages-store] ⚠️ 第 ${index + 1} 张图片发送失败(${errMsg})，占位 ${tempId} 可重发`);
+      logWarn(`[messages-store] ⚠️ 第 ${index + 1} 张图片发送失败(${errMsg})，占位 ${tempId} 可重发`);
     }
 
     /** 单张：落库成功后**原位替换**自己的占位行（不追加到末尾，故并发不会乱序） */
@@ -584,7 +584,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         const msg = String(e?.message ?? e);
         if (msg.includes('已被删除')) {
           // 会话行已被彻底清理：整批终止，剩余占位一并清掉（重发必再撞同一个 403）
-          console.warn('[messages-store] 🚫 批量图片发送被 messages INSERT RLS 拒绝 → 会话已失效');
+          logWarn('[messages-store] 🚫 批量图片发送被 messages INSERT RLS 拒绝 → 会话已失效');
           result.conversationGone = true;
           const remaining = tempIds.slice(index);
           const nextSending = new Set(get().sendingIds);
@@ -622,10 +622,10 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
           get().messages.filter((m) => !String(m.id).startsWith('temp-')).slice(-MSG_CACHE_LIMIT),
         );
       } catch (e) {
-        console.warn('[messages-store] 批量图片发送后写入缓存失败:', e);
+        logWarn('[messages-store] 批量图片发送后写入缓存失败:', e);
       }
       conversationsApi.updateLastMessage(conversationId, LAST_MSG_LABEL.image).catch((e) => {
-        console.warn('[messages-store] 批量图片后更新会话摘要失败:', e);
+        logWarn('[messages-store] 批量图片后更新会话摘要失败:', e);
       });
     }
     logDbg(`[messages-store] 🖼️ 批量图片发送结束 成功${result.sent}/失败${result.failedTempIds.length}${result.conversationGone ? '/会话已失效' : ''}`);
@@ -659,7 +659,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       await get().sendMessage(convId, payload.content, payload.contentType, payload.mediaUrl, payload.replyTo);
       Taro.showToast({ title: '重发成功', icon: 'success' });
     } catch (e) {
-      console.warn('[messages-store] 重发再次失败:', e);
+      logWarn('[messages-store] 重发再次失败:', e);
       Taro.showToast({ title: (e as Error).message || '重发失败', icon: 'none' });
     }
   },
@@ -695,7 +695,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         try {
           Taro.setStorageSync(MSG_CACHE_KEY(user.id, cid), get().messages.slice(-MSG_CACHE_LIMIT));
         } catch (e) {
-          console.warn('[messages-store] 收消息后写入缓存失败:', e);
+          logWarn('[messages-store] 收消息后写入缓存失败:', e);
         }
       }
     }, 100);
@@ -722,7 +722,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         ),
       });
     } catch (e) {
-      console.warn('[messages-store] 标记已读失败:', e);
+      logWarn('[messages-store] 标记已读失败:', e);
     }
   },
 
@@ -740,7 +740,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     const convId = get().conversationId;
     if (convId) {
       conversationsApi.updateLastMessage(convId, '[撤回了一条消息]').catch((e) => {
-        console.warn('[messages-store] 撤回后更新会话摘要失败:', e);
+        logWarn('[messages-store] 撤回后更新会话摘要失败:', e);
       });
     }
   },
@@ -759,7 +759,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       try {
         Taro.setStorageSync(MSG_CACHE_KEY(user.id, cid), get().messages.slice(-MSG_CACHE_LIMIT));
       } catch (e) {
-        console.warn('[messages-store] 删除后写入缓存失败:', e);
+        logWarn('[messages-store] 删除后写入缓存失败:', e);
       }
     }
   },
@@ -794,13 +794,13 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     try {
       Taro.removeStorageSync(MSG_CACHE_KEY(user.id, conversationId));
     } catch (e) {
-      console.warn('[messages-store] 清除会话缓存失败:', e);
+      logWarn('[messages-store] 清除会话缓存失败:', e);
     }
     // 会话列表摘要同步置空：RPC get_conversation_summaries 对「全部消息被软删」的会话
     // 不返回任何行，列表会退回读 conversations.last_message 旧快照 —— 不清就会一直显示
     // 已删记录的最后一条内容。置空后列表显示「开始聊天吧」，与空会话语义一致。
     conversationsApi.clearLastMessage(conversationId).catch((e) => {
-      console.warn('[messages-store] 清空会话摘要失败(不影响消息已删除):', e);
+      logWarn('[messages-store] 清空会话摘要失败(不影响消息已删除):', e);
     });
   },
 

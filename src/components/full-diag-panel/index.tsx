@@ -16,7 +16,7 @@ import {
 } from '@/api/net-diagnose';
 import type { Conclusion, DiagnoseResult, ItemStatus, ServerItemKey } from '@/api/net-diagnose';
 import { getDiagHistory, saveDiagSnapshot } from '@/lib/diag-history';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn } from '@/lib/logger';
 
 type ResultsMap = Partial<Record<ServerItemKey, DiagnoseResult>>;
 
@@ -101,7 +101,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
       // 与 ping 页共用同一份历史留存，回到 ping 页也能看到该目标的走势对比
       saveDiagSnapshot(host, collected, extractPingMetrics(collected.ping));
     } catch (e) {
-      console.warn('[full-diag] 历史留存异常:', e);
+      logWarn('[full-diag] 历史留存异常:', e);
     }
   };
 
@@ -164,7 +164,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
     <View className="bg-card border border-border rounded-lg p-4 mb-4">
       {/* 顶部固定区：返回批量结果 + 目标名 + 说明 + 按钮组 */}
       <View className="flex flex-row items-center mb-2">
-        <View className="flex flex-row items-center mr-2 py-1" onClick={onClose}>
+        <View className="flex flex-row items-center mr-2 px-2 py-3 -ml-2 active:opacity-60" onClick={onClose}>
           <View className="i-lucide-chevron-left w-4 h-4 text-primary mr-1" />
           <Text className="text-primary text-xs">批量结果</Text>
         </View>
@@ -176,7 +176,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
       <View className="flex flex-row mb-3">
         {running ? (
           <View
-            className="flex-1 rounded-lg py-3 flex items-center justify-center mr-2 border border-destructive-border bg-destructive-soft"
+            className="flex-1 rounded-lg py-3 flex items-center justify-center mr-2 border border-destructive-border bg-destructive-soft active:opacity-60"
             onClick={handleStop}
           >
             <Text className="text-sm font-medium leading-none text-destructive">
@@ -184,13 +184,19 @@ export default function FullDiagPanel({ target, onClose }: Props) {
             </Text>
           </View>
         ) : (
-          <View className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center mr-2" onClick={() => void startFullDiagnose(false)}>
+          <View className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center mr-2 active:opacity-60" onClick={() => void startFullDiagnose(false)}>
             <Text className="text-primary-foreground font-medium text-sm leading-none">重新全量诊断</Text>
           </View>
         )}
         <View
-          className={`px-4 rounded-lg flex items-center justify-center border border-border bg-primary-soft ${running ? 'opacity-50' : ''}`}
-          onClick={() => !running && void startFullDiagnose(true)}
+          className={`px-4 rounded-lg flex items-center justify-center border border-border bg-primary-soft active:opacity-60 ${running ? 'opacity-50' : ''}`}
+          onClick={() => {
+            if (running) {
+              Taro.showToast({ title: '诊断进行中，请先停止或等待完成', icon: 'none' });
+              return;
+            }
+            void startFullDiagnose(true);
+          }}
         >
           <Text className="text-primary text-sm leading-none">强制重测</Text>
         </View>
@@ -252,7 +258,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
       {started && !running && (
         <View
           className="bg-card border rounded-lg p-4 mt-1"
-          style={{ borderColor: conclusion ? 'var(--warning-border, rgba(217, 119, 6, 0.4))' : 'var(--success-border, rgba(22, 163, 74, 0.4))' }}
+          style={{ borderColor: conclusion ? 'var(--warning-border, rgba(180, 83, 9, 0.4))' : 'var(--success-border, rgba(21, 128, 61, 0.4))' }}
         >
           <Text className="text-foreground text-sm font-bold mb-2 block">诊断结论</Text>
           {conclusion ? (
@@ -268,10 +274,10 @@ export default function FullDiagPanel({ target, onClose }: Props) {
                     <View className="flex flex-row items-center mb-1">
                       <View
                         className="w-2 h-2 rounded-full mr-2"
-                        style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}
+                        style={{ backgroundColor: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #b45309)' }}
                       />
                       <Text className="text-foreground text-xs font-bold mr-2">{iss.label}</Text>
-                      <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #d97706)' }}>
+                      <Text className="text-xs" style={{ color: iss.status === 'fail' ? 'var(--destructive, #dc2626)' : 'var(--warning, #b45309)' }}>
                         {iss.status === 'fail' ? '失败' : '告警'}
                       </Text>
                     </View>

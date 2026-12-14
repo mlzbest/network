@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../auth/guard.js';
+import { env } from '../env.js';
+import { query } from '../db/pool.js';
 import { uploadObject, readObjectRange, removeObject, publicUrl, proxyPublicUrl } from '../storage/index.js';
 import { parseRangeHeader } from '../storage/range.js';
 import {
@@ -65,7 +67,28 @@ function extOf(path: string): string {
 }
 
 export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/health', async () => ({ ok: true, ts: Date.now() }));
+  // 真健康检查：DB 实查 SELECT 1（不通回 503，探活/部署验证据此判死），
+  // 其余外部能力只报「是否已配置」布尔（不回任何密钥/地址细节），
+  // 便于一眼看出 mail/asr/amap/wx 哪条链路还没配。
+  app.get('/api/health', async (_req, reply) => {
+    let db = false;
+    try {
+      await query('SELECT 1 AS ok');
+      db = true;
+    } catch (e: any) {
+      console.error('[health] db check failed:', e?.message ?? String(e));
+    }
+    const checks = {
+      db,
+      storage: env.STORAGE_DRIVER !== 'r2'
+        || Boolean(env.R2_ACCOUNT_ID && env.R2_BUCKET && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY),
+      mail: Boolean(env.RESEND_API_KEY || env.RECOVERY_MAIL_API_URL || env.RECOVERY_SMTP_HOST),
+      asr: Boolean((env.BAIDU_API_KEY && env.BAIDU_SECRET_KEY) || env.ASR_BASE_URL),
+      amap: Boolean(env.AMAP_WEB_KEY),
+      wx: Boolean(env.WX_APP_ID && env.WX_APP_SECRET),
+    };
+    return reply.code(db ? 200 : 503).send({ ok: db, ts: Date.now(), checks });
+  });
 
   // 存储上传（Bearer 鉴权）
   app.post('/api/storage/upload', async (req, reply) => {
@@ -100,7 +123,10 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
     // 强制归属前缀：客户端传什么路径都落到自己 uid 目录下
     const storedPath = clean.startsWith(`${user.uid}/`) ? clean : `${user.uid}/${clean}`;
     const res = await uploadObject(bucket, storedPath, buffer, contentType);
-    if (res.error) return reply.code(500).send({ error: res.error.message });
+    if (res.error) {
+      console.error('[storage] upload failed:', res.error.message);
+      return reply.code(500).send({ error: 'internal_error' });
+    }
     return reply.send({ data: { path: storedPath, publicUrl: publicUrl(bucket, storedPath) }, error: null });
   });
 
@@ -224,7 +250,10 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(403).send({ error: '只能删除自己的文件' });
       }
       const { error } = await removeObject(bucket, clean);
-      if (error) return reply.code(500).send({ error: error.message });
+      if (error) {
+        console.error('[storage] remove failed:', error.message);
+        return reply.code(500).send({ error: 'internal_error' });
+      }
     }
     return reply.send({ data: { removed: list.length }, error: null });
   });

@@ -76,8 +76,9 @@ import type { TranscriptFontScale } from '@/lib/transcript-ui-prefs';
 import { readRecentEmojis, pushRecentEmoji } from '@/lib/recent-emojis';
 import LoginDetailSheet from '@/components/login-detail-sheet';
 import StepsCompareCard from '@/components/steps-compare-card';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn, logErr } from '@/lib/logger';
 import ErrorBoundary from '@/components/error-boundary';
+import OfflineBar from '@/components/offline-bar';
 import { resolveMediaUrl } from '@/lib/signed-media';
 import {
   PAGE_ROUTE,
@@ -132,6 +133,29 @@ export default function ChatPage() {
   const setImageProgress = useMessagesStore((s) => s.setImageProgress);
   const clearImageProgress = useMessagesStore((s) => s.clearImageProgress);
   const [inputValue, setInputValue] = useState('');
+  // 输入草稿按「用户+会话」存本地：切会话/被守卫踢回/切后台不丢，发送清空即删。
+  const draftKey = user?.id && conversationId ? `chat_draft_${user.id}_${conversationId}` : '';
+  const draftHydratedRef = useRef('');
+  useEffect(() => {
+    if (!draftKey || draftHydratedRef.current === draftKey) return;
+    draftHydratedRef.current = draftKey;
+    try {
+      const saved = Taro.getStorageSync(draftKey);
+      if (typeof saved === 'string' && saved) {
+        setInputValue((prev) => (prev ? prev : saved));
+      }
+    } catch { /* ignore */ }
+  }, [draftKey]);
+  useEffect(() => {
+    if (!draftKey || draftHydratedRef.current !== draftKey) return;
+    const timer = setTimeout(() => {
+      try {
+        if (inputValue) Taro.setStorageSync(draftKey, inputValue);
+        else Taro.removeStorageSync(draftKey);
+      } catch { /* ignore */ }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [inputValue, draftKey]);
   /**
    * 输入框光标位置（表情插入用）。
    * ⚠️ 微信 Input 的 `selectionStart` 只在 onInput / onBlur 等事件里回传，没有「随时读取」的 API，
@@ -446,13 +470,13 @@ export default function ChatPage() {
   // ② 会话行还在、但本人已标记删除（单方删除）：数据仍属于对方，本视图不该再看它，
   //    同样退回列表，但提示语要说「你已删除该会话」而不是「会话已删除」。
   const handleConversationGone = async (reason: string, toastTitle: string) => {
-    console.warn(`[chat] 🗑️ 会话不可用(${reason})，清理本地脏缓存并返回会话列表, conversationId:`, conversationId);
+    logWarn(`[chat] 🗑️ 会话不可用(${reason})，清理本地脏缓存并返回会话列表, conversationId:`, conversationId);
     if (user?.id && conversationId) {
       try {
         Taro.removeStorageSync(msgCacheKeyOf(user.id, conversationId));
         logDbg('[chat] 🧹 已清除失效会话的消息快照缓存:', conversationId);
       } catch (e) {
-        console.warn('[chat] 清理消息快照缓存失败:', e);
+        logWarn('[chat] 清理消息快照缓存失败:', e);
       }
     }
     useChatsStore.getState().fetchConversations();
@@ -476,11 +500,11 @@ export default function ChatPage() {
           Taro.reLaunch({ url: '/pages/chats/index' });
         }
       } catch (e) {
-        console.warn('[chat] ⚠️ 会话不可用后的导航异常，降级 reLaunch 回列表:', e);
+        logWarn('[chat] ⚠️ 会话不可用后的导航异常，降级 reLaunch 回列表:', e);
         try {
           Taro.reLaunch({ url: '/pages/chats/index' });
         } catch (e2) {
-          console.error('[chat] ❌ 降级 reLaunch 也失败:', e2);
+          logErr('[chat] ❌ 降级 reLaunch 也失败:', e2);
         }
       }
     }, 800);
@@ -502,7 +526,7 @@ export default function ChatPage() {
         );
         if (cancelled) return;
         if (!conv) {
-          console.warn('[chat] ⚠️ getConversation 返回空，无法确定参与者（检查登录态/RLS）, conversationId:', conversationId);
+          logWarn('[chat] ⚠️ getConversation 返回空，无法确定参与者（检查登录态/RLS）, conversationId:', conversationId);
           await handleConversationGone('会话行已被双方彻底清理', '该会话已删除');
           return;
         }
@@ -522,7 +546,7 @@ export default function ChatPage() {
           logDbg(`[chat] ⚡ 参与者资料就绪(${ids.length} 人)，耗时 ${Date.now() - t0}ms`);
         }
       } catch (e) {
-        console.warn('[chat] 拉取参与者资料失败，头像昵称降级显示:', e);
+        logWarn('[chat] 拉取参与者资料失败，头像昵称降级显示:', e);
       }
     })();
     return () => {
@@ -831,7 +855,7 @@ export default function ChatPage() {
         // 补拉一次:订阅建立前一刻发出的消息可能错过事件,立即对齐最新列表
         fetchMessages(conversationId);
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        console.warn('[chat] ⚠️ Realtime订阅失败:', status, '- 启动轮询降级方案');
+        logWarn('[chat] ⚠️ Realtime订阅失败:', status, '- 启动轮询降级方案');
         realtimeConnectedRef.current = false;
         // Realtime失败时,启动轮询
         startPolling();
@@ -882,7 +906,7 @@ export default function ChatPage() {
         payload: { from: uid, kind, at: now },
       });
     } catch (e) {
-      console.warn('[chat] typing 广播发送失败(不影响使用):', e);
+      logWarn('[chat] typing 广播发送失败(不影响使用):', e);
     }
   };
 
@@ -1000,7 +1024,7 @@ export default function ChatPage() {
           currentInterval = 800;
         }
       } catch (e) {
-        console.error('[chat] 轮询失败:', e);
+        logErr('[chat] 轮询失败:', e);
       }
     };
     // 自适应间隔轮询
@@ -1154,11 +1178,11 @@ export default function ChatPage() {
       setTimeout(() => scrollToLatest(0, '文字发送后'), 300);
     } catch (err) {
       // 失败时 store 已保留乐观占位并标红 → 输入框内容回填，方便用户直接改后重发或点感叹号重发
-      console.error('[chat] 发送文字消息失败:', err);
+      logErr('[chat] 发送文字消息失败:', err);
       setInputValue(text);
       const msg = (err as Error).message || '';
       if (msg.includes('已被删除')) {
-        console.warn('[chat] 🚫 文字发送被 messages INSERT RLS 拒绝 → 会话行已不存在（双方均已删除），不再提供重发', conversationId);
+        logWarn('[chat] 🚫 文字发送被 messages INSERT RLS 拒绝 → 会话行已不存在（双方均已删除），不再提供重发', conversationId);
         await handleConversationGone('发送被 messages INSERT RLS 拒绝', '该会话已删除');
         return;
       }
@@ -1186,9 +1210,9 @@ export default function ChatPage() {
       setInputFocus(true);
     } catch (e) {
       const msg = (e as Error).message || '';
-      console.error('[chat] 发送图片消息失败:', msg);
+      logErr('[chat] 发送图片消息失败:', msg);
       if (msg.includes('已被删除')) {
-        console.warn('[chat] 🚫 图片发送被 messages INSERT RLS 拒绝 → 会话行已不存在（双方均已删除），不再提供重发', conversationId);
+        logWarn('[chat] 🚫 图片发送被 messages INSERT RLS 拒绝 → 会话行已不存在（双方均已删除），不再提供重发', conversationId);
         await handleConversationGone('图片发送被 messages INSERT RLS 拒绝', '该会话已删除');
         return;
       }
@@ -1247,7 +1271,7 @@ export default function ChatPage() {
         const rawPath = typeof res?.tempFilePath === 'string' ? res.tempFilePath : '';
         logDbg(`[chat] 🎙️ 录音结束: path=${rawPath || '(空)'} duration=${res?.duration ?? '?'}ms`);
         if (!rawPath) {
-          console.warn('[chat] ⚠️ onStop 未返回音频文件路径，终止发送');
+          logWarn('[chat] ⚠️ onStop 未返回音频文件路径，终止发送');
           Taro.showToast({ title: '没录到声音，请按住再说', icon: 'none' });
           return;
         }
@@ -1261,14 +1285,14 @@ export default function ChatPage() {
         const uploadPath = rawPath;
         if (realExt === 'wav' || realExt === 'm4a' || realExt === 'mp3') {
           if (realExt !== recordFormatRef.current) {
-            console.warn(
+            logWarn(
               `[chat] ⚠️ 录音回包实际格式(${realExt})与启动请求(${recordFormatRef.current})不一致，按实际格式命名`,
             );
             recordFormatRef.current = realExt;
           }
         } else if (realExt) {
           // 未知后缀（如部分机型回 .aac/.amr）：保留原判定并打日志，避免把非法扩展名写进存储路径
-          console.warn(`[chat] ⚠️ 录音回包后缀(${realExt})不在支持列表，仍按启动格式(${recordFormatRef.current})命名`);
+          logWarn(`[chat] ⚠️ 录音回包后缀(${realExt})不在支持列表，仍按启动格式(${recordFormatRef.current})命名`);
         }
 
         // 先取走本次录音的免密识别结果（同声传译插件），再交给上传流程。
@@ -1283,7 +1307,7 @@ export default function ChatPage() {
 
       recorderManagerRef.current.onError((err: any) => {
         const errMsg = String(err?.errMsg || err?.message || err || '');
-        console.error(`[chat] ❌ 录音错误: ${errMsg}`);
+        logErr(`[chat] ❌ 录音错误: ${errMsg}`);
         setIsRecording(false);
         setRecordingDuration(0);
         // 录音失败时同步撤掉识别会话，避免残留句柄把上一句文本误配到下一条消息
@@ -1302,7 +1326,7 @@ export default function ChatPage() {
         if (/format|codec|m4a|wav/i.test(errMsg) && curIdx >= 0 && curIdx < TIERS.length - 1) {
           const nextFmt = TIERS[curIdx + 1];
           formatTierRef.current = curIdx + 1;
-          console.warn(`[chat] 🎙️ 本机不支持 ${recordFormatRef.current} 录音，后续改用 ${nextFmt}（mp3 仅影响转文字，不影响发送）`);
+          logWarn(`[chat] 🎙️ 本机不支持 ${recordFormatRef.current} 录音，后续改用 ${nextFmt}（mp3 仅影响转文字，不影响发送）`);
           Taro.showToast({ title: `本机型不支持该音频格式，已切换，请重新按住录音`, icon: 'none', duration: 2500 });
           return;
         }
@@ -1335,7 +1359,7 @@ export default function ChatPage() {
       // 不在此处再从 tempFilePath 反解后缀：路径可能带查询串，split('.').pop() 会得到脏后缀。
       const realExt = recordFormatRef.current; // 'wav' | 'm4a' | 'mp3'（已按实际回包校正）
       if (!tempFilePath.toLowerCase().split(/[?#]/)[0].endsWith(`.${realExt}`)) {
-        console.warn(`[chat] ⚠️ 录音回包路径与期望格式(${realExt})不匹配，仍按已校正格式命名: ${tempFilePath}`);
+        logWarn(`[chat] ⚠️ 录音回包路径与期望格式(${realExt})不匹配，仍按已校正格式命名: ${tempFilePath}`);
       }
       const audioMime = realExt === 'mp3' ? 'audio/mpeg' : realExt === 'wav' ? 'audio/wav' : 'audio/mp4';
       const file = {
@@ -1350,7 +1374,7 @@ export default function ChatPage() {
       const result = await uploadToSupabase(file, { bucket: 'chat-media' });
 
       if (!result.success) {
-        console.error(`[chat] ❌ 语音上传失败: ${String(result.error)} path=${file.name}`);
+        logErr(`[chat] ❌ 语音上传失败: ${String(result.error)} path=${file.name}`);
         throw new Error(result.error || '上传失败');
       }
       logDbg(`[chat] ✅ 语音已存入 chat-media: ${String(result.data?.path)}`);
@@ -1379,7 +1403,7 @@ export default function ChatPage() {
           setExpandedTranscripts((prev) => new Set(prev).add(row.id));
           logDbg(`[chat] 🎙️ 录音期免密识别已落缓存: ${asrText.length} 字`);
         } else {
-          console.warn('[chat] ⚠️ 免密识别结果未能匹配到消息行，丢弃（不影响语音已发送）');
+          logWarn('[chat] ⚠️ 免密识别结果未能匹配到消息行，丢弃（不影响语音已发送）');
         }
       }
 
@@ -1388,7 +1412,7 @@ export default function ChatPage() {
       // 发送后保持焦点
       setInputFocus(true);
     } catch (e: any) {
-      console.error('上传语音失败:', e);
+      logErr('上传语音失败:', e);
       // 安全隐藏loading(可能未显示)
       try { Taro.hideLoading(); } catch {}
       Taro.showToast({ title: e.message || '发送失败', icon: 'none' });
@@ -1442,12 +1466,12 @@ export default function ChatPage() {
         started = true;
       } catch (e) {
         lastErr = e;
-        console.warn(`[chat] ⚠️ ${FORMAT_TIERS[tier]} 启动录音器失败，尝试降档:`, e);
+        logWarn(`[chat] ⚠️ ${FORMAT_TIERS[tier]} 启动录音器失败，尝试降档:`, e);
         tier += 1;
       }
     }
     if (!started) {
-      console.error('[chat] ❌ 所有录音格式均启动失败:', lastErr);
+      logErr('[chat] ❌ 所有录音格式均启动失败:', lastErr);
       setIsRecording(false);
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
@@ -1520,7 +1544,7 @@ export default function ChatPage() {
     } catch (e: any) {
       try { Taro.hideLoading(); } catch {}
       const msg = (e as Error).message || '';
-      console.error('[chat] ❌ 发送文件失败:', msg);
+      logErr('[chat] ❌ 发送文件失败:', msg);
       if (msg.includes('已被删除')) {
         await handleConversationGone('文件发送被 messages INSERT RLS 拒绝', '该会话已删除');
         return;
@@ -1534,10 +1558,11 @@ export default function ChatPage() {
       // 旧版直接甩英文串 toast 用户完全看不懂该做什么；这里沿用 ping 页剪贴板被拒的同款
       // 范式——showModal 长文案给出可执行的后台路径（短 toast 装不下这段指引）。
       if (isPrivacyNotDeclaredError(msg)) {
-        console.warn('[chat] ⛔ 判定为隐私声明缺失（需公众平台后台配置），弹出引导');
+        // 管理员提示仅进日志：公众平台隐私指引需声明「所选文件」（及相册/麦克风/剪切板）
+        logWarn('[chat] ⛔ 隐私声明缺失，管理员请在公众平台隐私指引声明「所选文件」等信息类型');
         Taro.showModal({
-          title: '微信隐私权限未开通',
-          content: '小程序尚未在微信公众平台《用户隐私保护指引》中声明「所选文件」这项信息，微信因此拦截了选文件。请前往：微信公众平台 → 设置 → 服务内容声明 → 用户隐私保护指引 → 添加信息类型「所选文件」（发图片/语音若同样被拦，再一并勾选「相册」「麦克风」「剪切板」）并填写用途，保存后重新生成预览码即可。此项只能在后台开通，代码无法绕过。',
+          title: '暂时无法选择文件',
+          content: '微信尚未允许本小程序读取所选文件。请稍后再试；若持续出现，请联系管理员处理。',
           confirmText: '知道了',
           showCancel: false,
         });
@@ -1630,7 +1655,7 @@ export default function ChatPage() {
     } catch (e) {
       if (genRef.current !== gen) return;
       const message = e instanceof Error ? e.message : '识别失败，请重试';
-      console.warn('[chat] ⚠️ 语音识别失败:', message);
+      logWarn('[chat] ⚠️ 语音识别失败:', message);
       // 失败时保留展开块，在里面显示错误文案 + 重试入口，比一闪而过的 toast 更好读
       setTranscripts((prev) => ({ ...prev, [msgId]: `⚠️ ${message}` }));
       setExpandedTranscripts((prev) => new Set(prev).add(msgId));
@@ -2031,7 +2056,7 @@ export default function ChatPage() {
           bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
         } catch (e) {
           try { Taro.hideLoading(); } catch (_) {}
-          console.error('[chat] 删除选中消息失败:', e);
+          logErr('[chat] 删除选中消息失败:', e);
           Taro.showToast({ title: (e as Error).message || '删除失败', icon: 'none' });
         }
       },
@@ -2057,7 +2082,7 @@ export default function ChatPage() {
           Taro.showToast({ title: '已撤回', icon: 'success', duration: 1200 });
           bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
         } catch (e) {
-          console.error('[chat] 撤回消息失败:', e);
+          logErr('[chat] 撤回消息失败:', e);
           Taro.showToast({ title: (e as Error).message || '撤回失败', icon: 'none' });
         }
       },
@@ -2103,7 +2128,7 @@ export default function ChatPage() {
                 Taro.removeStorageSync(msgCacheKeyOf(user.id, conversationId));
                 logDbg('[chat] 🧹 已清除本人的消息快照缓存:', conversationId);
               } catch (e) {
-                console.warn('[chat] 清理消息快照缓存失败:', e);
+                logWarn('[chat] 清理消息快照缓存失败:', e);
               }
             }
             bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
@@ -2113,7 +2138,7 @@ export default function ChatPage() {
             useMessagesStore.setState({ messages: [] });
           } catch (e) {
             Taro.hideLoading();
-            console.error('[chat] ❌ 清空聊天记录失败:', e);
+            logErr('[chat] ❌ 清空聊天记录失败:', e);
             Taro.showToast({ title: (e as Error).message, icon: 'none' });
           }
         }
@@ -2146,7 +2171,7 @@ export default function ChatPage() {
         if (!res.confirm) return;
         const currentUser = useAuthStore.getState().user;
         if (!currentUser) {
-          console.warn('[chat] ⚠️ 无登录态，无法删除会话');
+          logWarn('[chat] ⚠️ 无登录态，无法删除会话');
           Taro.showToast({ title: '请先登录', icon: 'none' });
           return;
         }
@@ -2173,17 +2198,17 @@ export default function ChatPage() {
                 Taro.reLaunch({ url: '/pages/chats/index' });
               }
             } catch (e) {
-              console.warn('[chat] ⚠️ 删除会话后的导航异常，降级 reLaunch 回列表:', e);
+              logWarn('[chat] ⚠️ 删除会话后的导航异常，降级 reLaunch 回列表:', e);
               try {
                 Taro.reLaunch({ url: '/pages/chats/index' });
               } catch (e2) {
-                console.error('[chat] ❌ 降级 reLaunch 也失败:', e2);
+                logErr('[chat] ❌ 降级 reLaunch 也失败:', e2);
               }
             }
           }, 800);
         } catch (e) {
           Taro.hideLoading();
-          console.error('[chat] ❌ 删除会话异常:', e);
+          logErr('[chat] ❌ 删除会话异常:', e);
           Taro.showToast({ title: (e as Error).message || '删除失败', icon: 'none', duration: 3000 });
         }
       },
@@ -2335,7 +2360,7 @@ export default function ChatPage() {
             urlsByIndex[index] = publicMediaUrl('chat-media', result.data.path);
             if (tempId) setImageProgress(tempId, { percent: 95, stage: 'uploading' });
           } catch (e: any) {
-            console.error(`[chat] ❌ 第 ${index + 1} 张图片上传失败:`, e);
+            logErr(`[chat] ❌ 第 ${index + 1} 张图片上传失败:`, e);
             uploadFailed += 1;
           } finally {
             doneCount += 1;
@@ -2399,7 +2424,7 @@ export default function ChatPage() {
         Taro.showToast({ title: '发送成功', icon: 'success' });
       }
     } catch (e: any) {
-      console.error('上传图片失败:', e);
+      logErr('上传图片失败:', e);
       Taro.showToast({ title: e.message || '上传失败', icon: 'none' });
     } finally {
       // 选图流程结束(成功/取消/报错均走到这里),关闭豁免窗口,
@@ -2473,7 +2498,7 @@ export default function ChatPage() {
     if (!conversationId) return;
     if (sendingMyLocation) return;
     if (!currentLocation) {
-      console.warn('[chat] ⚠️ 当前位置不可用，引导用户检查授权');
+      logWarn('[chat] ⚠️ 当前位置不可用，引导用户检查授权');
       Taro.showModal({
         title: '无法获取当前位置',
         content: '可能是未授权位置权限，或手机定位服务未开启。请在「微信 → 我 → 设置 → 隐私 → 授权管理」中允许本小程序使用位置信息，并确认手机定位已打开，然后重新进入本页。',
@@ -2503,7 +2528,7 @@ export default function ChatPage() {
     } catch (e: any) {
       try { Taro.hideLoading(); } catch {}
       const msg = (e as Error).message || '';
-      console.error('[chat] ❌ 发送我的位置失败:', msg);
+      logErr('[chat] ❌ 发送我的位置失败:', msg);
       if (msg.includes('已被删除')) {
         await handleConversationGone('位置发送被 messages INSERT RLS 拒绝', '该会话已删除');
         return;
@@ -2557,13 +2582,13 @@ export default function ChatPage() {
         await messagesApi.hideMessageForPeer(msg.id, meForHide);
         logDbg('[chat] ✅ 隐藏行已落库，B 端重新进页也不会再看到这条 where:', msg.id);
       } catch (e: any) {
-        console.warn('[chat] ⚠️ 隐藏对方发来的 where 失败，重试一次:', (e as Error)?.message || e);
+        logWarn('[chat] ⚠️ 隐藏对方发来的 where 失败，重试一次:', (e as Error)?.message || e);
         try {
           await messagesApi.hideMessageForPeer(msg.id, meForHide);
           logDbg('[chat] ✅ 重试成功，隐藏行已落库:', msg.id);
         } catch (e2: any) {
           // 仍失败也不阻断主流程：进页自愈（healPeerWhereVisibility）会在下次进页补写
-          console.error('[chat] ❌ 隐藏对方发来的 where 两次均失败，交由进页自愈补写:', (e2 as Error)?.message || e2);
+          logErr('[chat] ❌ 隐藏对方发来的 where 两次均失败，交由进页自愈补写:', (e2 as Error)?.message || e2);
         }
       }
     }
@@ -2580,7 +2605,7 @@ export default function ChatPage() {
         }
       }
       if (!loc) {
-        console.warn('[chat] ⚠️ where 指令：拿不到当前位置，回一条文字说明（不弹窗打扰）');
+        logWarn('[chat] ⚠️ where 指令：拿不到当前位置，回一条文字说明（不弹窗打扰）');
         await sendMessage(conversationId, '我这边暂时拿不到位置，请检查定位权限后重试', 'text');
         return;
       }
@@ -2592,7 +2617,7 @@ export default function ChatPage() {
         try {
           await messagesApi.hideMessageForSelf(sent.id, me);
         } catch (e: any) {
-          console.warn('[chat] ⚠️ 隐藏自动回发的位置失败（静默）:', (e as Error)?.message || e);
+          logWarn('[chat] ⚠️ 隐藏自动回发的位置失败（静默）:', (e as Error)?.message || e);
         }
         // ⚠️ 本地立即移除，不等下面的 fetchMessages：否则从「位置上屏」到「重新拉取完成」
         //    之间有一个可见窗口，用户会看到自己回的位置先出现、过一会儿才消失。
@@ -2608,7 +2633,7 @@ export default function ChatPage() {
       await fetchMessages(conversationId);
       logDbg('[chat] ✅ where 指令：位置已自动回发并隐藏，ack 已发出');
     } catch (e: any) {
-      console.error('[chat] ❌ where 指令自动回发位置失败:', (e as Error)?.message || e);
+      logErr('[chat] ❌ where 指令自动回发位置失败:', (e as Error)?.message || e);
     } finally {
       autoWhereSendingRef.current = false;
     }
@@ -2688,7 +2713,7 @@ export default function ChatPage() {
       });
       logDbg('[chat] ✅ 暗号回执处理完成，where 已从本端列表移除');
     } catch (e: any) {
-      console.warn('[chat] ⚠️ 隐藏 where 失败（静默，不影响主流程）:', (e as Error)?.message || e);
+      logWarn('[chat] ⚠️ 隐藏 where 失败（静默，不影响主流程）:', (e as Error)?.message || e);
     }
   };
 
@@ -2724,7 +2749,7 @@ export default function ChatPage() {
           await messagesApi.hideMessageForPeer(w.id, me);
           logDbg('[chat] 🩹 进页自愈：已补写隐藏行:', w.id);
         } catch (e: any) {
-          console.warn('[chat] ⚠️ 进页自愈：补写隐藏行失败（静默）:', w.id, (e as Error)?.message || e);
+          logWarn('[chat] ⚠️ 进页自愈：补写隐藏行失败（静默）:', w.id, (e as Error)?.message || e);
         }
       }
       // 补写完成后本地同步移除，避免这些 where 在本次会话里继续显示
@@ -2734,7 +2759,7 @@ export default function ChatPage() {
       });
       logDbg('[chat] ✅ 进页自愈完成：未隐藏的 where 已全部补写并从本端列表移除');
     } catch (e: any) {
-      console.warn('[chat] ⚠️ 进页自愈失败（静默，不影响主流程）:', (e as Error)?.message || e);
+      logWarn('[chat] ⚠️ 进页自愈失败（静默，不影响主流程）:', (e as Error)?.message || e);
     }
   };
 
@@ -2792,7 +2817,7 @@ export default function ChatPage() {
         if (loc) saveLastLocation(loc);
       }
       if (!loc) {
-        console.warn('[chat] ⚠️ 离线补发暗号：拿不到位置，回一条文字说明（不弹窗打扰）');
+        logWarn('[chat] ⚠️ 离线补发暗号：拿不到位置，回一条文字说明（不弹窗打扰）');
         await sendMessage(conversationId, '我这边暂时拿不到位置，请检查定位权限后重试', 'text');
         return;
       }
@@ -2811,7 +2836,7 @@ export default function ChatPage() {
       await fetchMessages(conversationId);
       logDbg('[chat] ✅ 离线补发暗号完成：位置已补发并隐藏，ack 已发出');
     } catch (e: any) {
-      console.error('[chat] ❌ 离线补发暗号失败:', (e as Error)?.message || e);
+      logErr('[chat] ❌ 离线补发暗号失败:', (e as Error)?.message || e);
     } finally {
       pendingWhereReplyRef.current = false;
     }
@@ -2935,7 +2960,7 @@ export default function ChatPage() {
       // 不豁免的话用户看个照片回来就被弹防护罩
       setNativePreviewGrace();
       Taro.previewImage({ current: url, urls }).catch((e: any) =>
-        console.warn('[chat] previewImage 异常:', e),
+        logWarn('[chat] previewImage 异常:', e),
       );
       return;
     }
@@ -2958,7 +2983,7 @@ export default function ChatPage() {
         logDbg('[chat] ↪️ 二次确认通过，转发图片给朋友:', url);
         void onSendImage(url);
       },
-    }).catch((e: any) => console.warn('[chat] showModal 异常:', e));
+    }).catch((e: any) => logWarn('[chat] showModal 异常:', e));
   }, [displayPeerName, onSendImage]);
   // 同上：供 onMsgTouchStart 通过 ref 调用
   forwardImageRef.current = handleForwardImage;
@@ -2991,7 +3016,7 @@ export default function ChatPage() {
                     className="h-full rounded-full"
                     style={{
                       width: `${prog.percent}%`,
-                      backgroundColor: isMine ? 'var(--primary-foreground, #ffffff)' : 'var(--primary, #0ea5e9)',
+                      backgroundColor: isMine ? 'var(--primary-foreground, #ffffff)' : 'var(--primary, #0369a1)',
                       transition: 'width 200ms ease-out',
                     }}
                   />
@@ -3214,7 +3239,7 @@ export default function ChatPage() {
                               e.stopPropagation();
                               cycleTranscriptFont();
                             }}
-                            className="px-2 py-1 rounded-full active:opacity-60"
+                            className="px-3 py-2 -my-1 rounded-full active:opacity-60"
                             style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
@@ -3226,7 +3251,7 @@ export default function ChatPage() {
                               e.stopPropagation();
                               copyTranscript(transcript);
                             }}
-                            className="flex flex-row items-center gap-1 px-2 py-1 rounded-full active:opacity-60"
+                            className="flex flex-row items-center gap-1 px-3 py-2 -my-1 rounded-full active:opacity-60"
                             style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <View className={`i-lucide-copy w-3 h-3 ${isMine ? 'text-primary-foreground' : 'text-foreground'}`} />
@@ -3247,7 +3272,7 @@ export default function ChatPage() {
                             e.stopPropagation();
                             void handleTranscribe(msg.id);
                           }}
-                          className="active:opacity-60 self-start px-3 py-1 rounded-full"
+                          className="active:opacity-60 self-start px-4 py-3 rounded-full"
                           style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.28)' : 'var(--secondary, #f1f5f9)' }}
                         >
                           <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-primary'}`}>
@@ -3331,9 +3356,11 @@ export default function ChatPage() {
         {/* 顶部导航栏 */}
       <View
         className="flex items-center gap-3 px-3 py-3 bg-card border-b border-border"
-        style={{ paddingTop: `${statusBarHeight + 12}px`, paddingRight: `${capsuleRightPadding}px` }}
+        style={{ paddingTop: `${statusBarHeight + 4}px`, paddingRight: `${capsuleRightPadding}px` }}
       >
+        <OfflineBar />
         <View
+          className="w-11 h-11 -ml-2 flex items-center justify-center shrink-0 active:opacity-60"
           onClick={() => {
             handleHiddenClick();
             logDbg('[chat] 点击页面内返回按钮,执行 navigateBack');
@@ -3500,7 +3527,7 @@ export default function ChatPage() {
                       }`}
                     </Text>
                     <View
-                      className="px-2 py-1 rounded bg-secondary shrink-0"
+                      className="px-3 py-3 -my-2 rounded bg-secondary shrink-0 active:opacity-60"
                       onClick={(e) => {
                         e.stopPropagation();
                         logDbg('[chat] 🗂 打开登录明细弹层');
@@ -3521,7 +3548,7 @@ export default function ChatPage() {
             ⚠️ 独立热区，不叠加到名称区上——名称区已挂 3 连点隐藏出口与长按会话菜单。 */}
         {!!peerId && !!user && (
           <View
-            className="shrink-0 active:opacity-70"
+            className="shrink-0 w-11 h-11 -mr-2 flex items-center justify-center active:opacity-60"
             onClick={() => {
               logDbg('[chat] 👟 打开步数对比卡片');
               bumpGuard(genRef.current);
@@ -3549,7 +3576,8 @@ export default function ChatPage() {
       {/* 消息区 */}
       <View className="flex-1">
         {loading && !msgLoaded ? (
-          <View className="flex items-center justify-center py-20">
+          <View className="flex flex-col items-center justify-center gap-3 py-20">
+            <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
             <Text className="text-muted-foreground text-sm">加载中...</Text>
           </View>
         ) : loadError && messages.length === 0 ? (
@@ -3561,14 +3589,17 @@ export default function ChatPage() {
                 logDbg('[chat] 点击重试加载消息');
                 if (conversationId) fetchMessages(conversationId);
               }}
-              className="active:opacity-60 mt-5 px-5 py-2 rounded-full bg-secondary"
+              className="active:opacity-60 mt-5 px-5 py-3 rounded-full bg-secondary"
             >
               <Text className="text-primary text-sm leading-none">点击重试</Text>
             </View>
           </View>
         ) : messages.length === 0 ? (
-          <View className="flex items-center justify-center py-20">
-            <Text className="text-muted-foreground text-sm">暂无消息</Text>
+          <View className="flex flex-col items-center justify-center py-20 px-8">
+            <View className="i-lucide-message-square w-14 h-14 text-muted-foreground" />
+            <Text className="text-muted-foreground text-sm mt-4 text-center leading-relaxed">
+              还没有消息，在下方输入框打个招呼吧{'\n'}也可以点 + 发送图片、文件或位置
+            </Text>
           </View>
         ) : (
           <ScrollView
@@ -3805,7 +3836,7 @@ export default function ChatPage() {
                 setInputSelection(next.length);
                 logDbg(`[chat] ⌫ 表情面板退格：${chars.length} → ${Array.from(next).length} 字符`);
               }}
-              className="flex items-center justify-center w-12 h-9 rounded-lg bg-secondary active:bg-muted active:opacity-70"
+              className="flex items-center justify-center w-12 h-11 rounded-lg bg-secondary active:bg-muted active:opacity-70"
             >
               <View className="i-lucide-delete w-5 h-5 text-muted-foreground" />
             </View>
@@ -3821,7 +3852,7 @@ export default function ChatPage() {
                 logDbg('[chat] 📤 表情面板发送按钮点击');
                 void onSendText();
               }}
-              className={`flex items-center justify-center px-5 h-9 rounded-lg ${
+              className={`flex items-center justify-center px-5 h-11 rounded-lg ${
                 inputValue.trim() ? 'bg-primary active:opacity-80' : 'bg-muted'
               }`}
             >
@@ -3893,7 +3924,7 @@ export default function ChatPage() {
             </Text>
             <View
               onClick={onStopRecording}
-              className="mt-4 bg-destructive px-6 py-2 rounded-lg"
+              className="mt-4 bg-destructive px-6 py-3 rounded-lg active:opacity-60"
             >
               <Text className="text-destructive-foreground font-medium">点击停止</Text>
             </View>
@@ -3918,7 +3949,7 @@ export default function ChatPage() {
           </Text>
           <View
             onClick={(e) => { e.stopPropagation(); setReplyTo(null); }}
-            className="w-6 h-6 flex items-center justify-center shrink-0"
+            className="w-11 h-11 -my-2 -mr-2 flex items-center justify-center shrink-0 active:opacity-60"
           >
             <View className="i-lucide-x w-4 h-4 text-muted-foreground" />
           </View>
@@ -3942,7 +3973,7 @@ export default function ChatPage() {
           </Text>
           <View
             onClick={(e) => { e.stopPropagation(); handleCancelUpload(); }}
-            className="px-3 py-1 rounded-full"
+            className="px-4 py-3 -my-2 rounded-full active:opacity-60"
             style={{ backgroundColor: 'var(--destructive-soft, rgba(220, 38, 38, 0.08))', borderColor: 'var(--destructive-border, rgba(220, 38, 38, 0.4))', borderWidth: '1px' }}
           >
             <Text className="text-xs leading-none" style={{ color: 'var(--destructive, #dc2626)' }}>取消</Text>
@@ -3972,7 +4003,7 @@ export default function ChatPage() {
                    两个入口功能完全重复，已按用户要求移除。 */}
             <View
               onClick={(e) => { e.stopPropagation(); onSendVoice(); }}
-              className="p-1 -mx-1 cursor-pointer"
+              className="p-1 -mx-1 cursor-pointer active:opacity-60"
             >
               <View className="flex items-center justify-center w-9 h-9 rounded-full border-2 border-muted-foreground">
                 <View className="i-lucide-mic w-5 h-5 text-muted-foreground" />
@@ -4053,7 +4084,7 @@ export default function ChatPage() {
                 if (next) setInputFocus(false);
                 setShowEmojiPanel(next);
               }}
-              className="p-1 -mx-1 cursor-pointer"
+              className="p-1 -mx-1 cursor-pointer active:opacity-60"
             >
               <View className="flex items-center justify-center w-9 h-9">
                 <View className="i-lucide-smile w-6 h-6 text-muted-foreground" />
@@ -4065,7 +4096,7 @@ export default function ChatPage() {
                 ⚠️ 图标尺寸 w-6 h-6，与左侧表情按钮同口径（原因见上方表情按钮注释）。 */}
             <View
               onClick={(e) => { e.stopPropagation(); handlePickAttachment(); }}
-              className={`p-1 -mx-1 cursor-pointer ${uploading ? 'opacity-50' : ''}`}
+              className={`p-1 -mx-1 cursor-pointer active:opacity-60 ${uploading ? 'opacity-50' : ''}`}
             >
               <View className="flex items-center justify-center w-9 h-9">
                 <View className="i-lucide-circle-plus w-6 h-6 text-muted-foreground" />
@@ -4088,7 +4119,7 @@ export default function ChatPage() {
           >
             <Text className="text-foreground text-sm font-bold block mb-1">自动复制失败，请长按下方文字复制</Text>
             <Text className="text-muted-foreground text-xs block mb-3 leading-relaxed">
-              小程序尚未开通剪贴板权限。如需恢复一键复制，请在微信公众平台「用户隐私保护指引」中添加「读取剪贴板」信息类型并填写用途。
+              当前无法自动复制到剪贴板，请长按下方文字手动复制。
             </Text>
             <View className="bg-secondary rounded-lg p-3">
               <ScrollView scrollY style={{ maxHeight: '50vh' }}>
@@ -4097,7 +4128,7 @@ export default function ChatPage() {
                 </Text>
               </ScrollView>
             </View>
-            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center" onClick={() => setTranscriptCopyText('')}>
+            <View className="mt-4 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60" onClick={() => setTranscriptCopyText('')}>
               <Text className="text-primary-foreground text-sm font-medium">关闭</Text>
             </View>
           </View>
@@ -4156,7 +4187,7 @@ export default function ChatPage() {
             </ScrollView>
 
             <View
-              className="mt-5 bg-secondary rounded-lg py-3 flex items-center justify-center"
+              className="mt-5 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
               onClick={() => {
                 bumpGuard(genRef.current);
                 setStepsCardOpen(false);

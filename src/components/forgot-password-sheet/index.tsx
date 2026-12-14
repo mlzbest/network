@@ -6,7 +6,7 @@ import {
   resetPasswordWithCode,
   sendPasswordRecoveryCode,
 } from '@/api/auth';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logErr } from '@/lib/logger';
 
 interface ForgotPasswordSheetProps {
   /** 关闭弹层 */
@@ -42,7 +42,7 @@ export function ForgotPasswordSheet({
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [maskedEmail, setMaskedEmail] = useState('');
+  const [, setMaskedEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
 
@@ -82,7 +82,7 @@ export function ForgotPasswordSheet({
     } catch (e) {
       Taro.hideLoading();
       const message = (e as Error).message || '操作失败，请稍后再试';
-      console.error('[forgot-password] 失败:', e);
+      logErr('[forgot-password] 失败:', e);
       if (e instanceof NoRealEmailError) {
         // 该账号还没绑定可用邮箱：给出可执行的下一步，而不是笼统报错
         Taro.showModal({
@@ -115,7 +115,8 @@ export function ForgotPasswordSheet({
       setStep('verify');
       startCooldown();
       logDbg('[login] 🔑 重置验证码邮件已投递至', result.maskedEmail || '(未透露)');
-      Taro.showToast({ title: '验证码已发送到邮箱', icon: 'none', duration: 3000 });
+      // 模糊口径与后端防枚举一致：不确认该邮箱是否已注册
+      Taro.showToast({ title: '若该邮箱已注册，验证码将发送至该邮箱', icon: 'none', duration: 3000 });
     }, '正在发送验证码...');
   };
 
@@ -164,12 +165,13 @@ export function ForgotPasswordSheet({
         <Text className="text-sm text-muted-foreground mt-1 leading-6">
           {step === 'send'
             ? '输入注册时使用的邮箱，我们会把重置验证码发到这里。'
-            : `验证码已发送至 ${maskedEmail || '你的邮箱'}，10 分钟内有效。`}
+            : '若该邮箱已注册，验证码将发送至该邮箱，10 分钟内有效；未收到请检查垃圾邮件或稍后重发。'}
         </Text>
 
         <View className={`bg-secondary rounded-lg px-4 py-3 mt-4 ${step === 'verify' ? 'opacity-60' : ''}`}>
           <Input
             className="w-full bg-transparent text-foreground"
+            cursorSpacing={80}
             type="text"
             value={email}
             placeholder="注册邮箱"
@@ -187,6 +189,7 @@ export function ForgotPasswordSheet({
             <View className="bg-secondary rounded-lg px-4 py-3 mt-3">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 type="number"
                 maxlength={10}
                 value={code}
@@ -201,6 +204,7 @@ export function ForgotPasswordSheet({
             <View className="bg-secondary rounded-lg px-4 py-3 mt-3">
               <Input
                 className="w-full bg-transparent text-foreground"
+                cursorSpacing={80}
                 password
                 value={newPassword}
                 placeholder="新密码（至少 6 位）"
@@ -216,7 +220,7 @@ export function ForgotPasswordSheet({
 
         <View className="flex flex-row gap-3 mt-6">
           <View
-            className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center"
+            className="flex-1 bg-secondary rounded-lg py-3 flex items-center justify-center active:opacity-60"
             onClick={() => {
               if (step === 'verify') {
                 setStep('send');
@@ -233,7 +237,7 @@ export function ForgotPasswordSheet({
 
           {step === 'send' ? (
             <View
-              className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+              className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
               onClick={handleSend}
             >
               <Text className="text-primary-foreground font-medium">
@@ -242,7 +246,7 @@ export function ForgotPasswordSheet({
             </View>
           ) : (
             <View
-              className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center"
+              className="flex-1 bg-primary rounded-lg py-3 flex items-center justify-center active:opacity-60"
               onClick={handleSubmitReset}
             >
               <Text className="text-primary-foreground font-medium">
@@ -254,7 +258,7 @@ export function ForgotPasswordSheet({
 
         {step === 'verify' ? (
           <View
-            className="mt-4 flex items-center justify-center"
+            className="mt-2 py-3 flex items-center justify-center active:opacity-60"
             onClick={() => {
               if (cooldown > 0 || busy) {
                 Taro.showToast({ title: `请 ${cooldown} 秒后再试`, icon: 'none' });

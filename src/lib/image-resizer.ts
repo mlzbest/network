@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 小程序端图片缩放（canvas 方案）。
@@ -177,7 +177,7 @@ export async function resizeImagesByCanvas(
       const { width, height } = await getImageSize(src);
       longest = Math.max(width, height);
     } catch (e: any) {
-      console.warn('[resizer] getImageInfo 失败，仍交给宿主页尝试:', e?.message || e);
+      logWarn('[resizer] getImageInfo 失败，仍交给宿主页尝试:', e?.message || e);
     }
     if (longest && longest <= maxSide) {
       // 原图已在目标边长内：省掉一次 canvas 导出
@@ -236,7 +236,7 @@ export async function resizeImagesByCanvas(
         await openHostPage();
         opened = true;
       } catch (e: any) {
-        console.warn('[resizer] 拉起宿主页失败，稍后重试:', e?.errMsg || e);
+        logWarn('[resizer] 拉起宿主页失败，稍后重试:', e?.errMsg || e);
       }
     }
   }

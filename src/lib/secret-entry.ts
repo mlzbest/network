@@ -1,5 +1,5 @@
 import Taro from '@tarojs/taro';
-import { logDbg } from './logger';
+import { logDbg, logWarn } from './logger';
 
 /**
  * 聊天区「进出打点」：登录次数统计的窗口锚点 + 暗号进入计数额度。
@@ -58,7 +58,7 @@ function writeStamp(key: string, label: string): void {
     Taro.setStorageSync(key, { uid: readLastUid(), at });
     logDbg(`[secret-entry] 💾 ${label}已落盘: ${new Date(at).toISOString()}`);
   } catch (e) {
-    console.warn(`[secret-entry] 写入${label}失败(不影响使用):`, e);
+    logWarn(`[secret-entry] 写入${label}失败(不影响使用):`, e);
   }
 }
 
@@ -74,7 +74,7 @@ function readStamp(key: string, expectUid: string | null, ttlMs: number, label: 
   try {
     raw = Taro.getStorageSync(key);
   } catch (e) {
-    console.warn(`[secret-entry] 读取${label}失败:`, e);
+    logWarn(`[secret-entry] 读取${label}失败:`, e);
     return null;
   }
   if (!raw || typeof raw !== 'object' || !('at' in raw)) return null;
@@ -134,7 +134,7 @@ export function clearSecretEntry(): void {
   try {
     Taro.removeStorageSync(SECRET_ENTRY_KEY);
   } catch (e) {
-    console.warn('[secret-entry] 清除暗号进入打点失败:', e);
+    logWarn('[secret-entry] 清除暗号进入打点失败:', e);
   }
 }
 

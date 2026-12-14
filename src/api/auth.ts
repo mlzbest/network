@@ -5,7 +5,7 @@ import { applySelfhostSession } from '@/supabase/selfhost-client';
 import { wxMpLogin } from '@/supabase/wx-mp-login';
 import { recordLastLogin, recordLogout, reportPresenceState } from '@/api/profiles';
 import { clearSecretEntry, markChatExit } from '@/lib/secret-entry';
-import { logDbg } from '../lib/logger';
+import { logDbg, logWarn, logErr } from '../lib/logger';
 
 /** 登出时「最后一个已知 uid」的模块级镜像：由 subscribeAuthState 在每次拿到真实
  * user 时写入。SIGNED_OUT 事件里 session 通常已为 null，而 auth-store 会在 onChange(null)
@@ -144,7 +144,7 @@ export async function signInWithUsername(username: string, password: string): Pr
     throw new Error('登录失败次数过多，请 15 分钟后再试');
   }
   const failMsg = first.error?.message || '账号或密码错误';
-  console.warn('[auth] 占位邮箱登录未通过:', failMsg);
+  logWarn('[auth] 占位邮箱登录未通过:', failMsg);
 
   // 占位不命中：可能是用户已改真实邮箱。走服务端 username-login 通道，
   // 服务端定位真实邮箱并完成登录，只回 session（email 不出服务端）。
@@ -156,7 +156,7 @@ export async function signInWithUsername(username: string, password: string): Pr
   if (second.rateLimited) {
     throw new Error('登录失败次数过多，请 15 分钟后再试');
   }
-  console.warn('[auth] 服务端用户名回落仍失败');
+  logWarn('[auth] 服务端用户名回落仍失败');
 
   // ⚠️ 这里**不再**把底层原文（形如 `Failed to fetch: https://xxx/auth/v1/token?... 状态码: 400`）
   // 拼进错误消息：它会把内部域名与接口路径暴露到 UI 上，用户也读不懂。
@@ -213,12 +213,12 @@ async function serverUsernameLogin(
       refresh_token: session.refresh_token,
     });
     if (error) {
-      console.warn('[auth] setSession 落地失败:', error.message);
+      logWarn('[auth] setSession 落地失败:', error.message);
       return { ok: false, rateLimited: false };
     }
     return { ok: true, rateLimited: false };
   } catch (e) {
-    console.warn('[auth] 服务端用户名登录异常:', e);
+    logWarn('[auth] 服务端用户名登录异常:', e);
     return { ok: false, rateLimited: false };
   }
 }
@@ -261,7 +261,7 @@ export async function signOutLocal(): Promise<void> {
   try {
     await signOutLocalOnly();
   } catch (e) {
-    console.warn('[auth] 本地登出失败(不影响后续登录):', e);
+    logWarn('[auth] 本地登出失败(不影响后续登录):', e);
   }
 }
 
@@ -309,7 +309,7 @@ export async function updatePassword(newPassword: string, currentPassword: strin
   if (error) {
     // 常见：密码过短(weak_password)、会话过期(invalid_grant / session_expired)
     const status = (error as { status?: number }).status;
-    console.error('[auth] 修改密码失败:', error.message, status);
+    logErr('[auth] 修改密码失败:', error.message, status);
     throw new Error(`修改密码失败: ${error.message}`);
   }
   if (!data?.user) {
@@ -368,7 +368,7 @@ export async function updateEmail(newEmail: string, emailCode?: string): Promise
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     const msg = res.data?.error || `服务端返回 ${res.statusCode}`;
-    console.error('[auth] 修改邮箱失败:', res.statusCode, msg);
+    logErr('[auth] 修改邮箱失败:', res.statusCode, msg);
     throw new Error(`修改邮箱失败: ${msg}`);
   }
 
@@ -455,7 +455,7 @@ export async function sendPasswordRecoveryCode(email: string): Promise<RecoveryS
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     const msg = res.data?.error || `服务端返回 ${res.statusCode}`;
-    console.error('[auth] 发送重置验证码失败:', res.statusCode, msg, res.data?.code);
+    logErr('[auth] 发送重置验证码失败:', res.statusCode, msg, res.data?.code);
     if (res.data?.code === 'NO_REAL_EMAIL') throw new NoRealEmailError(msg);
     throw new Error(`发送重置验证码失败: ${msg}`);
   }
@@ -503,7 +503,7 @@ export async function resetPasswordWithCode(
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     const msg = res.data?.error || `服务端返回 ${res.statusCode}`;
-    console.error('[auth] 重置密码失败:', res.statusCode, msg);
+    logErr('[auth] 重置密码失败:', res.statusCode, msg);
     throw new Error(`重置密码失败: ${msg}`);
   }
   pendingRecoveryEmail = '';
@@ -512,12 +512,12 @@ export async function resetPasswordWithCode(
 
 /** 会话失效后的统一处理:清掉本地过期session,避免auth-js反复自动刷新(预览态会刷"Failed to fetch") */
 async function handleExpiredSession(reason: string): Promise<void> {
-  console.warn(`[api/auth] ${reason}，已清除过期会话，准备跳转ping页重新进入`);
+  logWarn(`[api/auth] ${reason}，已清除过期会话，准备跳转ping页重新进入`);
   try {
     // 静默登出:仅清本地session/storage,不请求服务端(signOut带网络调用,网络断时同样会失败)
     await signOutLocalOnly();
   } catch (e) {
-    console.warn('[api/auth] 清除本地会话失败:', e);
+    logWarn('[api/auth] 清除本地会话失败:', e);
   }
   // 登录过期后统一回到ping入口页(与120秒无操作超时同款机制),由暗号重新进入聊天
   // ⚠️ 这也是「离开聊天区」的出口之一：必须打退场点，否则下次进入的统计窗口起点会停在更早的时刻。
@@ -529,7 +529,7 @@ async function handleExpiredSession(reason: string): Promise<void> {
     await Taro.reLaunch({ url: '/pages/ping/index' });
     logDbg('[api/auth] 已跳转到ping页面');
   } catch (e) {
-    console.warn('[api/auth] 跳转ping页面失败:', e);
+    logWarn('[api/auth] 跳转ping页面失败:', e);
   }
 }
 
@@ -552,7 +552,7 @@ export function subscribeAuthState(onChange: (user: User | null) => void): () =>
         await handleExpiredSession('Refresh Token 已失效');
         onChange(null);
       } else {
-        console.warn('[api/auth] getSession 失败：', e);
+        logWarn('[api/auth] getSession 失败：', e);
         onChange(null);
       }
     });

@@ -1,4 +1,5 @@
 import { supabase } from '@/supabase/client';
+import { logWarn } from './logger';
 
 /**
  * 会话列表缩略图专用：把消息的 media_url（原图公开直链）换成服务端缩放后的小图地址。
@@ -66,7 +67,7 @@ export function buildThumbUrl(mediaUrl: string | null | undefined): string {
       thumb = data?.publicUrl || '';
     }
   } catch (e) {
-    console.warn('[thumb-url] ⚠️ 生成缩略图地址失败，调用方将降级:', e);
+    logWarn('[thumb-url] ⚠️ 生成缩略图地址失败，调用方将降级:', e);
     thumb = '';
   }
   cache.set(mediaUrl, thumb);

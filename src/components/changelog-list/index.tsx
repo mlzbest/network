@@ -10,7 +10,7 @@ import {
   normalizeVersion,
   type ChangelogListItem,
 } from '@/lib/app-release';
-import { logDbg } from '@/lib/logger';
+import { logDbg, logWarn } from '@/lib/logger';
 
 /**
  * 「我的」页关于卡片下方的可展开更新日志。
@@ -41,7 +41,7 @@ function readExpandPref(): boolean {
   try {
     return Taro.getStorageSync(EXPAND_CACHE_KEY) === true;
   } catch (e) {
-    console.warn('[changelog] 读取展开偏好失败，按默认收起:', e);
+    logWarn('[changelog] 读取展开偏好失败，按默认收起:', e);
     return false;
   }
 }
@@ -78,7 +78,7 @@ export default function ChangelogList({
     try {
       Taro.setStorageSync(EXPAND_CACHE_KEY, next);
     } catch (e) {
-      console.warn('[changelog] 写入展开偏好失败（不影响使用）:', e);
+      logWarn('[changelog] 写入展开偏好失败（不影响使用）:', e);
     }
     logDbg(`[changelog] 🧾 ${next ? '展开' : '收起'}更新日志，共 ${data.length} 条`);
     // 视为用户操作：由页面重置 120 秒自动退场计时
@@ -89,7 +89,7 @@ export default function ChangelogList({
 
   return (
     <View className="w-full bg-card border border-border rounded-lg px-4 py-3 mt-4">
-      <View className="flex flex-row items-center justify-between" onClick={toggle}>
+      <View className="flex flex-row items-center justify-between py-3 -my-2 active:opacity-60" onClick={toggle}>
         <View className="flex flex-row items-center flex-1 min-w-0">
           <View className="i-lucide-history w-4 h-4 text-muted-foreground shrink-0" />
           <Text className="text-xs text-muted-foreground ml-2 leading-none">更新日志</Text>
@@ -119,7 +119,7 @@ export default function ChangelogList({
             <View className="flex flex-row items-center">
               <Text className="text-xs font-medium text-foreground leading-none">{formatVersionLabel(entry.version)}</Text>
               {current === normalizeVersion(entry.version) && (
-                <View className="ml-2 px-2 py-1 rounded" style={{ backgroundColor: 'var(--primary-soft, rgba(14, 165, 233, 0.10))' }}>
+                <View className="ml-2 px-2 py-1 rounded" style={{ backgroundColor: 'var(--primary-soft, rgba(3, 105, 161, 0.08))' }}>
                   <Text className="text-primary text-xs leading-none">当前版本</Text>
                 </View>
               )}

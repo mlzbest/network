@@ -3,6 +3,7 @@ import Taro from '@tarojs/taro';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { recordError } from '@/lib/error-log';
 import { logErr } from '@/lib/logger';
+import { useThemeStore } from '@/store/theme-store';
 
 /**
  * 页面级错误边界：页面渲染崩溃时兜住白屏，显示友好提示 + 重试按钮。
@@ -114,8 +115,12 @@ export default class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
 
+    // 兜底 UI 在页面根之外渲染，拿不到页面挂的 themeClass：直接读 theme store
+    // 补挂手动主题 class，否则手动深色用户崩溃时看到浅色兜底页。
+    const preference = useThemeStore.getState().preference;
+    const themeClass = preference === 'dark' ? 'theme-dark' : preference === 'light' ? 'theme-light' : '';
     return (
-      <View className="min-h-screen bg-background flex flex-col items-center justify-center px-8">
+      <View className={`min-h-screen bg-background flex flex-col items-center justify-center px-8 ${themeClass}`}>
         <View className="i-lucide-alert-triangle w-16 h-16 text-muted-foreground" />
         <Text className="text-foreground text-base font-medium mt-4 leading-none">页面出了点问题</Text>
         <Text className="text-muted-foreground text-sm mt-3 text-center leading-relaxed">

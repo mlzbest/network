@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import { logWarn } from './logger';
 
 /**
  * 语音转文字结果的本地缓存。
@@ -22,7 +23,7 @@ export function readTranscript(uid: string | undefined | null, messageId: string
     const v = Taro.getStorageSync(cacheKey(uid, messageId));
     return typeof v === 'string' ? v : '';
   } catch (e) {
-    console.warn('[voice-transcript] 读取缓存失败:', e);
+    logWarn('[voice-transcript] 读取缓存失败:', e);
     return '';
   }
 }
@@ -33,7 +34,7 @@ export function writeTranscript(uid: string | undefined | null, messageId: strin
   try {
     Taro.setStorageSync(cacheKey(uid, messageId), text);
   } catch (e) {
-    console.warn('[voice-transcript] 写入缓存失败:', e);
+    logWarn('[voice-transcript] 写入缓存失败:', e);
   }
 }
 
