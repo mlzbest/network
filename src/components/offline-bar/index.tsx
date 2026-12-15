@@ -8,8 +8,10 @@ import { useEffect, useState } from 'react';
  * 故以组件形式挂到各主页（ping/chats/chat/profile/login/batch-diag/location-track）。
  * 克制呈现：仅断网时在底部居中显示一条小 pill，不遮挡内容、不拦截点击；
  * 恢复联网自动消失，不弹 toast 打扰。
+ * bottom：距底偏移（px），默认 96；chat 页键盘/表情面板打开时传入底部栈上方位置，
+ * 避免 pill 被面板/键盘盖住，其余页不传、行为不变。
  */
-export default function OfflineBar() {
+export default function OfflineBar({ bottom = 96 }: { bottom?: number } = {}) {
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -44,7 +46,7 @@ export default function OfflineBar() {
   return (
     <View
       className="fixed left-0 right-0 z-50 flex items-center justify-center pointer-events-none"
-      style={{ bottom: '96px' }}
+      style={{ bottom: `${bottom}px` }}
     >
       <View className="flex flex-row items-center gap-2 rounded-full px-4 py-2 bg-destructive">
         <View className="i-lucide-wifi-off w-4 h-4 text-destructive-foreground" />

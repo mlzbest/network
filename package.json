@@ -1,6 +1,6 @@
 {
   "name": "network-view",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "description": "Meoo Mini Program Application",
   "meoo": {
@@ -47,7 +47,7 @@
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "supabase-wechat-js": "0.1.1",
-    "zustand": "^4.5.7"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@babel/core": "^7.24.4",

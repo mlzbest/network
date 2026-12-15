@@ -20,8 +20,14 @@ export const TYPING_IDLE_MS = 4_000;
  */
 export const MAX_CHAT_IMAGES = 9;
 
-// 进度条浮在输入行正上方：输入行实测高度约 56px（py-2 + w-9 圆环），用常量而非任意值类名
-export const INPUT_ROW_HEIGHT = 56;
+/**
+ * 输入栏单行实际高度 60px（构成：行 py-2 上下 16 + 按钮 p-1(8)+w-9 圆环(36)=44；
+ * 输入框容器 py-2(16)+border(2)+单行文本 24=42，单行时按钮主导）。
+ * ⚠️ 旧值 56 与 JSX 实际构成差 4px，表情面板/上传条按预算贴合时会压住输入栏 4px；
+ *    修正为 60 的同时 layout.ts 的 reserveBase 同步 -4，单行消息区高度不变。
+ * 多行高度公式见 layout.ts computeChatLayout。进度条浮在输入行正上方亦引用此值。
+ */
+export const INPUT_ROW_HEIGHT = 60;
 /** 多行输入框单行高（text-base 16px × leading-6 1.5 = 24px），与 Textarea className 同源 */
 export const TEXTAREA_LINE_H = 24;
 /**

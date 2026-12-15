@@ -8,7 +8,7 @@ import { supabase, supabaseUrl, isSelfhost } from '@/supabase/client';
 import { getSelfhostToken } from '@/supabase/selfhost-client';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { useKeyboardOffset } from '@/lib/hooks/use-keyboard-offset';
-import { uploadToSupabase, publicMediaUrl, selectMediaFiles, selectMessageFile, compressImageFile, compressImageFilesBatch, isPrivacyNotDeclaredError } from '@/lib/upload';
+import { selectMediaFiles, selectMessageFile, compressImageFilesWithThumbsBatch, uploadImageWithThumb, isPrivacyNotDeclaredError } from '@/lib/upload';
 import { abortResizeBatch } from '@/lib/image-resizer';
 import { uploadChatFile, openFileMessage, fileIconClass } from '@/lib/file-message';
 import {
@@ -72,13 +72,13 @@ import {
   TYPING_THROTTLE_MS,
   TYPING_IDLE_MS,
   MAX_CHAT_IMAGES,
-  INPUT_ROW_HEIGHT,
   TEXTAREA_LINE_H,
   TEXTAREA_MAX_H,
   EMOJI_PANEL_H,
   EMOJI_ACTION_BAR_H,
   CHAT_EMOJIS,
 } from './constants';
+import { computeChatLayout } from './layout';
 import { formatTime, dateKey, formatDateHeader, quoteSummary } from './format';
 import SignedChatImage from './components/signed-chat-image';
 import { useChatDraft } from './hooks/use-chat-draft';
@@ -113,7 +113,24 @@ export default function ChatPage() {
   const peerName = decodeURIComponent(router.params.peerName || '详情');
 
   const { user, loaded, bootstrapped } = useAuthStore();
-  const { messages, loading, loaded: msgLoaded, loadError, hasMoreOlder, loadingOlder, loadOlderMessages, restoreFromCache, fetchMessages, sendMessage, receiveMessage, markAsRead, deleteMessage, revokeMessage, deleteAllMessages, reset } = useMessagesStore();
+  // 逐字段 selector（勿整 store 解构：任一字段变化都会整页重渲染，
+  // 且与下方 failedIds 等单独 selector 重复订阅同一 store）
+  const messages = useMessagesStore((s) => s.messages);
+  const loading = useMessagesStore((s) => s.loading);
+  const msgLoaded = useMessagesStore((s) => s.loaded);
+  const loadError = useMessagesStore((s) => s.loadError);
+  const hasMoreOlder = useMessagesStore((s) => s.hasMoreOlder);
+  const loadingOlder = useMessagesStore((s) => s.loadingOlder);
+  const loadOlderMessages = useMessagesStore((s) => s.loadOlderMessages);
+  const restoreFromCache = useMessagesStore((s) => s.restoreFromCache);
+  const fetchMessages = useMessagesStore((s) => s.fetchMessages);
+  const sendMessage = useMessagesStore((s) => s.sendMessage);
+  const receiveMessage = useMessagesStore((s) => s.receiveMessage);
+  const markAsRead = useMessagesStore((s) => s.markAsRead);
+  const deleteMessage = useMessagesStore((s) => s.deleteMessage);
+  const revokeMessage = useMessagesStore((s) => s.revokeMessage);
+  const deleteAllMessages = useMessagesStore((s) => s.deleteAllMessages);
+  const reset = useMessagesStore((s) => s.reset);
   // 发送失败的占位消息集合（红色感叹号 + 点击重发），真源在 store
   const failedIds = useMessagesStore((s) => s.failedIds);
   // 发送中的占位消息集合（气泡状态显示「发送中」），真源在 store
@@ -609,15 +626,19 @@ export default function ChatPage() {
     //    ⚠️ 不 await（生命周期回调不能 async），失败静默由函数内部处理。
     void autoFetchCurrentLocation();
 
-    // ⑥ 离线补发暗号：B 不在线时收到的 where，在本次进页时补发最近一次位置。
-    //    与 ⑤ 并行发出（互不依赖）：补发优先用本地存储的位置，定位只是兜底。
-    //    ⚠️ 同样不 await，失败静默。
-    void checkAndReplyPendingWhere();
-
-    // ⑦ 进页自愈：补写「对方发来的 where」中尚未隐藏的隐藏行。
-    //    实时链路若写失败（网络抖动/请求中断），那条 where 会永久留在 B 的列表里
-    //    （handledWhereIds 去重导致不会二次触发），这里兜底保证最终一致。
-    void healPeerWhereVisibility();
+    // ⑥⑦ where 进页检查（离线补发 + 自愈隐藏）：两者消费同一批「对方发来的
+    //    where」，只查一次、Promise 分发两处消费（各自保留原有判定与错误日志，
+    //    只合并查询）。补发优先用本地存储的位置，与 ⑤ 定位并行、互不依赖。
+    //    ⚠️ 不 await，失败静默；无 me 时不发查询（两消费者内部也会门控）。
+    const whereMe = useAuthStore.getState().user?.id;
+    if (whereMe) {
+      const peerWhereTask = messagesApi.listPeerWhereCommands(conversationId, whereMe);
+      // 消费者可能因 pending 门控跳过 await，预挂 catch 防 unhandled rejection；
+      // 真正 await 的消费者仍能收到原始 rejection 走各自错误日志。
+      peerWhereTask.catch(() => undefined);
+      void checkAndReplyPendingWhere(peerWhereTask);
+      void healPeerWhereVisibility(peerWhereTask);
+    }
   });
 
   // 页面隐藏时:记录 hide 时刻 + 仅停表（保留起点供切回补判）
@@ -1003,37 +1024,22 @@ export default function ChatPage() {
   // 【为什么用 windowWidth/750 换算】小程序 rpx 以 750 为设计基准,rpx→px 需按屏宽折算,
   // 否则 px 值会被当成 rpx 使用,阈值判定整体偏移。
   const sysInfo = getWindowInfo();
-  /**
-   * ===== 键盘/面板/多行输入预算（全页只在此处补偿一次）=====
-   * 预算等式：顶栏预留 + 消息区 + 底部栈 = 视口高，
-   *   底部栈 bottomStackH = 有效键盘高 + 输入栏高 +（表情面板高）
-   *   消息区高 = 100vh − reserveBase − bottomStackH（ScrollView style.height 同源引用）
-   * ⚠️ adjustPosition=false：系统不自动上推页面，键盘只经本等式进入布局；
-   *    输入栏 fixed bottom、表情面板/上传条的 bottom 都只引用 bottomStackH 的分量，
-   *    不再各自加键盘高——同一键盘高在两处重复扣减会把消息区压没。
-   * ⚠️ 表情面板打开时有效键盘高清零单独预算：面板替代键盘占同一块底部空间，
-   *    若沿用收键盘前的残留 keyboardOffset，面板+键盘双扣，消息区被压掉近一半。
-   * 算术验算（单行输入，composerRowH=56，与旧版逐像素一致）：
-   *   无键盘：172 + 消息区 + 56 = 100vh → 消息区 100vh−228（旧值）
-   *   键盘 K：172 + 消息区 + (K+56) → 消息区 100vh−228−K（旧值）
-   *   表情面板：98 + 消息区 + (56+240+48) → 消息区 100vh−442（旧值，键盘清零）
-   *   5 行输入+键盘 K：172 + 消息区 + (K+152) → 比单行多扣 96（4 行增量），消息区保底 200
-   * reserveBase 两态不同（172/98）是历史留白口径（顶栏+安全区+底部留白），
-   * 本轮只统一等式、不改单行视觉，故原样保留。
-   */
-  const effectiveKeyboardOffset = showEmojiPanel ? 0 : keyboardOffset;
-  const composerRowH = INPUT_ROW_HEIGHT + Math.max(0, composerTextH - TEXTAREA_LINE_H);
-  const emojiPanelH = showEmojiPanel ? EMOJI_PANEL_H + EMOJI_ACTION_BAR_H : 0;
-  const bottomStackH = effectiveKeyboardOffset + composerRowH + emojiPanelH;
-  const reserveBase = showEmojiPanel ? 98 : 172;
-  const messageAreaH = (sysInfo.windowHeight || 667) - reserveBase - bottomStackH;
+  // 键盘/面板/多行输入预算：纯函数 computeChatLayout（算术与验算见 layout.ts），
+  // 本页只消费结果——ScrollView 高度、表情面板/上传条/断网条 bottom 同源引用，
+  // 不再各自加键盘高，避免双扣。
+  const {
+    effectiveKeyboardOffset, composerRowH, bottomStackH, reserveBase, viewportH,
+  } = computeChatLayout({
+    keyboardOffset,
+    showEmojiPanel,
+    composerTextH,
+    windowHeight: sysInfo.windowHeight || 0,
+  });
   // 渲染预计算：messageId/selected 改 Set O(1) 查询（此前每行 messages.some +
   // selectedIds.includes，打字触发整页渲染时 O(n²)）；dateKey 每条只算一次。
   const messageIdSet = useMemo(() => new Set(messages.map((m) => m.id)), [messages]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const messageDateKeys = useMemo(() => messages.map((m) => dateKey(m.created_at)), [messages]);
-  // ScrollView 可视高度数值(px)，与 style.height 同源；onScroll 据此算「距底」，保底 200
-  const viewportH = Math.max(messageAreaH, 200);
 
   // 程序化滚底统一出口:递增计数器保证 scrollTop 同值也能触发更新,并登记「本次为程序滚动」
   const scrollToLatest = (delay = 0, tag = '默认') => {
@@ -1522,7 +1528,11 @@ export default function ChatPage() {
 
       const uploadQueue = new Set<Promise<void>>();
       const UPLOAD_CONCURRENCY = 3;
-      const queueUpload = (index: number, file: MiniProgramFileInput | File): Promise<void> => {
+      const queueUpload = (
+        index: number,
+        file: MiniProgramFileInput | File,
+        thumb: (MiniProgramFileInput | File) | null,
+      ): Promise<void> => {
         const run = async () => {
           const tempId = tempIds[index];
           // 取消后到达的产出直接丢弃：不再发起上传，也不回填 url
@@ -1532,10 +1542,12 @@ export default function ChatPage() {
           }
           if (tempId) setImageProgress(tempId, { percent: 10, stage: 'uploading' });
           try {
-            const result = await uploadToSupabase(file, { bucket: 'chat-media' });
+            // 原图上传 + 160 小图 best-effort 双传（selfhost 约定路径，
+            // 小图失败/超时不阻塞发消息，消费侧降级原图；legacy 无小图）
+            const result = await uploadImageWithThumb(file, thumb, { bucket: 'chat-media' });
             if (!result.success) throw new Error(result.error || '上传失败');
             if (isCancelled()) return; // 回包时用户已取消：url 不回填，这条不发送
-            urlsByIndex[index] = publicMediaUrl('chat-media', result.data.path);
+            urlsByIndex[index] = result.data.url;
             if (tempId) setImageProgress(tempId, { percent: 95, stage: 'uploading' });
           } catch (e: any) {
             logErr(`[chat] ❌ 第 ${index + 1} 张图片上传失败:`, e);
@@ -1557,11 +1569,12 @@ export default function ChatPage() {
         return p;
       };
 
-      await compressImageFilesBatch(
+      // 同批 canvas 产 1280 原图 + 160 小图（一次宿主页导航交错排任务）
+      await compressImageFilesWithThumbsBatch(
         files,
         { maxSide: 1280, quality: 0.8 },
-        (index, compressed) => {
-          void queueUpload(index, compressed);
+        (index, { main, thumb }) => {
+          void queueUpload(index, main, thumb);
         },
         // 压缩层每轮询一拍就来问一次：用户点取消后宿主页随即停手，不必干等到超时
         isCancelled,
@@ -1906,13 +1919,13 @@ export default function ChatPage() {
    * 【判据】取「对方发来的全部 where」与「我已隐藏的消息 id」的差集，逐条补写。
    * 差集为空时零额外开销（只多一次隐藏集查询，与 listMessages 共用同一张表）。
    */
-  const healPeerWhereVisibility = async () => {
+  const healPeerWhereVisibility = async (peerWhereTask: Promise<Message[]>) => {
     if (!conversationId) return;
     const me = useAuthStore.getState().user?.id;
     if (!me) return;
     try {
       const [peerMsgs, hiddenIds] = await Promise.all([
-        messagesApi.listPeerWhereCommands(conversationId, me),
+        peerWhereTask,
         messagesApi.listHiddenMessageIds(conversationId, me),
       ]);
       const wheres = peerMsgs.filter((m) => isWhereCommand(m));
@@ -1955,7 +1968,7 @@ export default function ChatPage() {
    * 【位置从哪来】优先用本地存储的「最近一次位置」（用户要求的语义）；
    * 本机没有记录（换设备/清缓存/从未授权）时退回重新定位一次。
    */
-  const checkAndReplyPendingWhere = async () => {
+  const checkAndReplyPendingWhere = async (peerWhereTask: Promise<Message[]>) => {
     if (!conversationId) return;
     if (pendingWhereReplyRef.current) {
       logDbg('[chat] 📡 离线补发暗号进行中，跳过本次');
@@ -1965,7 +1978,7 @@ export default function ChatPage() {
     if (!me) return;
     pendingWhereReplyRef.current = true;
     try {
-      const peerMsgs = await messagesApi.listPeerWhereCommands(conversationId, me);
+      const peerMsgs = await peerWhereTask;
       const wheres = peerMsgs.filter((m) => isWhereCommand(m));
       if (wheres.length === 0) {
         logDbg('[chat] 📡 离线补发暗号：本会话没有对方发来的 where，跳过');
@@ -2251,7 +2264,7 @@ export default function ChatPage() {
               bumpGuard(genRef.current);
             }}
             className="flex flex-row items-center gap-2 cursor-pointer"
-            style={{ width: '200px' }}
+            style={{ width: '200px', maxWidth: '100%' }}
           >
             <View
               // 我方图标块叠白色半透明层与气泡拉开层级（bg-primary 与气泡同色会融成一片）
@@ -2261,7 +2274,7 @@ export default function ChatPage() {
               {/* 图标类名必须是字面量：动态拼接 Tailwind 扫不到、不会打包 */}
               <View className={`${iconCls} w-5 h-5 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
             </View>
-            <View className="flex-1 overflow-hidden">
+            <View className="flex-1 min-w-0 overflow-hidden">
               <Text className={`text-sm leading-none truncate ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                 {fname}
               </Text>
@@ -2311,7 +2324,7 @@ export default function ChatPage() {
               });
             }}
             className="flex flex-row items-center gap-2 cursor-pointer"
-            style={{ width: '200px' }}
+            style={{ width: '200px', maxWidth: '100%' }}
           >
             {/* 图标块：与文件消息卡片同款版式（圆角方形 + 居中图标），
                 底色随气泡归属切换，保证聊天流里各类卡片观感统一。 */}
@@ -2322,7 +2335,7 @@ export default function ChatPage() {
             >
               <View className={`i-lucide-map-pin w-5 h-5 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
             </View>
-            <View className="flex-1 overflow-hidden">
+            <View className="flex-1 min-w-0 overflow-hidden">
               <Text className={`text-sm leading-none truncate ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                 {title}
               </Text>
@@ -2397,15 +2410,17 @@ export default function ChatPage() {
                       <Text
                         // 失败标签：对方气泡走 text-destructive；我方气泡是 primary 底，
                         // 红字压蓝底两模式对比都不足，改用气泡前景色（文案本身已表明失败）。
-                        className={`text-xs leading-none ${failed ? (isMine ? 'text-bubble-mine-foreground font-medium' : 'text-destructive') : isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}
+                        // 窄屏防挤压：标题可 truncate，箭头/字数/右侧按钮 shrink-0 不被压变形。
+                        className={`text-xs leading-none truncate min-w-0 ${failed ? (isMine ? 'text-bubble-mine-foreground font-medium' : 'text-destructive') : isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}
                       >
                         {failed ? '识别失败' : '文字转换'}
                       </Text>
                       {!failed && (
-                        <View className={`i-lucide-chevron-${expanded ? 'up' : 'down'} w-3 h-3 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
+                        // 类名必须字面量三元：动态拼接 i-lucide-chevron-${...} Tailwind 扫描不到
+                        <View className={`${expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'} w-3 h-3 shrink-0 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
                       )}
                       {!failed && expanded && (
-                        <Text className={`text-xs leading-none ml-1 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
+                        <Text className={`text-xs leading-none ml-1 shrink-0 ${isMine ? 'text-primary-foreground' : 'text-muted-foreground'}`}>
                           {transcript.replace(/^⚠️\s*/, '').length} 字
                         </Text>
                       )}
@@ -2417,7 +2432,7 @@ export default function ChatPage() {
                               e.stopPropagation();
                               cycleTranscriptFont();
                             }}
-                            className="px-3 py-2 -my-1 rounded-full active:opacity-60"
+                            className="px-3 py-2 -my-1 rounded-full active:opacity-60 shrink-0"
                             style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <Text className={`text-xs leading-none ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
@@ -2429,7 +2444,7 @@ export default function ChatPage() {
                               e.stopPropagation();
                               copyTranscript(transcript);
                             }}
-                            className="flex flex-row items-center gap-1 px-3 py-2 -my-1 rounded-full active:opacity-60"
+                            className="flex flex-row items-center gap-1 px-3 py-2 -my-1 rounded-full active:opacity-60 shrink-0"
                             style={{ backgroundColor: isMine ? 'rgba(255, 255, 255, 0.24)' : 'var(--background, #ffffff)' }}
                           >
                             <View className={`i-lucide-copy w-3 h-3 ${isMine ? 'text-primary-foreground' : 'text-foreground'}`} />
@@ -2536,7 +2551,9 @@ export default function ChatPage() {
         className="flex items-center gap-3 px-3 py-3 bg-card border-b border-border"
         style={{ paddingTop: `${statusBarHeight + 4}px`, paddingRight: `${capsuleRightPadding}px` }}
       >
-        <OfflineBar />
+        {/* 断网条浮在底部栈（键盘/表情面板+输入栏）上方，不被面板/键盘盖住；
+            无键盘时保持默认 96px 位置不变 */}
+        <OfflineBar bottom={Math.max(96, bottomStackH + 16)} />
         <View
           className="w-11 h-11 -ml-2 flex items-center justify-center shrink-0 active:opacity-60"
           onClick={() => {
@@ -2698,8 +2715,8 @@ export default function ChatPage() {
                 }
                 if (!peerLoginStats || peerLoginStats.count <= 0) return null;
                 return (
-                  <View className="flex items-center gap-2 mt-1">
-                    <Text selectable className="text-muted-foreground text-xs truncate leading-none">
+                  <View className="flex items-center gap-2 mt-1 min-w-0">
+                    <Text selectable className="text-muted-foreground text-xs truncate leading-none flex-1 min-w-0">
                       {`你离开期间，TA 登录 ${peerLoginStats.count} 次${
                         peerLoginStats.lastLoggedAt ? ` · 最后 ${formatLoginDetailTime(peerLoginStats.lastLoggedAt)}` : ''
                       }`}

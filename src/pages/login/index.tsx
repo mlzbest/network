@@ -103,6 +103,11 @@ export default function LoginPage() {
   const [forgotVisible, setForgotVisible] = useState(false);
   // 密码可见性切换（明文/密文），默认密文；小眼睛整行可点，热区足够
   const [pwdVisible, setPwdVisible] = useState(false);
+  // 提交防重入：busy 驱动按钮禁用态/文案，busyRef 同步守卫挡住同一 tick 内的连点
+  // （setState 异步，仅靠 busy 时快速双击仍可能两次进入 submit）。
+  const [busyKind, setBusyKind] = useState<'password' | 'weapp' | null>(null);
+  const busy = busyKind !== null;
+  const busyRef = useRef(false);
   // 120秒无操作自动返回 ping 页：起点/代次统一由模块级 page-guard 管理，
   // 组件内只持有本实例代次号（旧实例补跑一律静默忽略，防误踢新页面）。
   const genRef = useRef(0);
@@ -202,8 +207,11 @@ export default function LoginPage() {
 
   async function submit(
     action: () => Promise<unknown>,
-    options: { errorModalTitle?: string } = {},
+    options: { errorModalTitle?: string; kind?: 'password' | 'weapp' } = {},
   ) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyKind(options.kind ?? 'password');
     Taro.showLoading({ title: '处理中...', mask: true });
 
     // 设置8秒超时保护,避免无限等待
@@ -273,10 +281,16 @@ export default function LoginPage() {
       } else {
         Taro.showToast({ title: message, icon: 'none', duration: 3000 });
       }
+    } finally {
+      // 超时提示后 action 仍可能在途：busy 必须等它真正 settle 才释放，
+      // 否则用户重试会与上一请求并发（重复登录/注册）。
+      busyRef.current = false;
+      setBusyKind(null);
     }
   }
 
   const onPasswordSubmit = () => {
+    if (busyRef.current) return;
     if (!username || !password) {
       Taro.showToast({ title: '请输入用户名和密码', icon: 'none' });
       return;
@@ -303,6 +317,7 @@ export default function LoginPage() {
   };
 
   const onWeappLogin = () => {
+    if (busyRef.current) return;
     if (!agreed) {
       Taro.showToast({ title: '请先阅读并同意用户协议', icon: 'none' });
       return;
@@ -321,6 +336,7 @@ export default function LoginPage() {
     logDbg('[login] 🔑 微信一键登录已打暗号进入点，本次将计入上线次数');
     submit(() => useAuthStore.getState().signInWithWeapp(), {
       errorModalTitle: '微信登录失败',
+      kind: 'weapp',
     });
   };
 
@@ -340,9 +356,9 @@ export default function LoginPage() {
       <View className="w-full mb-1">
         <Text className="text-xs text-muted-foreground">用户名</Text>
       </View>
-      <View className="w-full bg-card border border-border rounded-lg p-4 mb-3">
+      <View className="w-full h-16 bg-card border border-border rounded-lg px-4 mb-3 flex flex-row items-center">
         <Input
-          className="w-full bg-transparent text-foreground"
+          className="flex-1 bg-transparent text-foreground text-sm"
           type="text"
           confirmType="next"
           value={username}
@@ -358,9 +374,9 @@ export default function LoginPage() {
       <View className="w-full mb-1">
         <Text className="text-xs text-muted-foreground">密码</Text>
       </View>
-      <View className="w-full bg-card border border-border rounded-lg p-4 mb-4 flex flex-row items-center">
+      <View className="w-full h-16 bg-card border border-border rounded-lg px-4 mb-4 flex flex-row items-center">
         <Input
-          className="flex-1 bg-transparent text-foreground"
+          className="flex-1 bg-transparent text-foreground text-sm"
           confirmType="done"
           onConfirm={() => onPasswordSubmit()}
           password={!pwdVisible}
@@ -416,14 +432,15 @@ export default function LoginPage() {
       </View>
 
       <View
-        className={`w-full rounded-lg py-3 flex items-center justify-center active:opacity-60 ${mode === 'signup' && !agreed ? 'bg-secondary' : 'bg-primary'}`}
+        className={`w-full rounded-lg py-3 flex items-center justify-center ${busy ? 'opacity-50' : 'active:opacity-60'} ${busy || (mode === 'signup' && !agreed) ? 'bg-secondary' : 'bg-primary'}`}
         onClick={() => {
+          if (busy) return;
           onPasswordSubmit();
           logDbg('[login] 🏷️ 点击登录/注册, 重置 120 秒起点'); bumpGuard(genRef.current);
         }}
       >
-        <Text className={`font-medium ${mode === 'signup' && !agreed ? 'text-muted-foreground' : 'text-primary-foreground'}`}>
-          {mode === 'signin' ? '登录' : '注册'}
+        <Text className={`font-medium ${busy || (mode === 'signup' && !agreed) ? 'text-muted-foreground' : 'text-primary-foreground'}`}>
+          {busyKind === 'password' ? (mode === 'signin' ? '登录中…' : '注册中…') : mode === 'signin' ? '登录' : '注册'}
         </Text>
       </View>
 
@@ -461,14 +478,15 @@ export default function LoginPage() {
       </View>
 
       <View
-        className="w-full bg-card border-2 border-wechat rounded-lg py-3 flex items-center justify-center gap-2 active:opacity-60"
+        className={`w-full bg-card border-2 border-wechat rounded-lg py-3 flex items-center justify-center gap-2 ${busy ? 'opacity-50' : 'active:opacity-60'}`}
         onClick={() => {
+          if (busy) return;
           onWeappLogin();
           logDbg('[login] 🏷️ 点击微信一键登录, 重置 120 秒起点'); bumpGuard(genRef.current);
         }}
       >
         <View className="i-mdi-wechat w-5 h-5 text-wechat" />
-        <Text className="text-foreground font-medium">微信一键登录</Text>
+        <Text className="text-foreground font-medium">{busyKind === 'weapp' ? '登录中…' : '微信一键登录'}</Text>
       </View>
       <Text className="text-sm text-muted-foreground mt-2 text-center leading-relaxed">
         首次微信登录将创建新账号，与用户名密码账号相互独立、数据不互通

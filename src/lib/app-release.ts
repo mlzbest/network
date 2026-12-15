@@ -66,6 +66,7 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.3.0', date: '2026-12-15' },
   { version: '2.2.0', date: '2026-12-15' },
   { version: '2.1.0', date: '2026-12-14' },
   { version: '2.0.2', date: '2026-12-14' },
@@ -97,6 +98,17 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.3.0',
+    date: '2026-12-15',
+    title: '图片更省流量、界面细节打磨',
+    items: [
+      '图片列表与聊天图泡改用小图预览，点击仍看原图，省流量约九成',
+      '登录防重复点击，长昵称与长搜索词不再挤压版式',
+      '空状态与错误提示样式统一，窄屏卡片不再溢出',
+      '会话列表与聊天页渲染性能优化，滑动更顺',
+    ],
+  },
   {
     version: '2.2.0',
     date: '2026-12-15',

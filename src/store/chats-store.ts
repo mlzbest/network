@@ -122,12 +122,16 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
             strippedZero++;
             c = { ...c, unread_count: undefined };
           }
-          // 兜底三：历史快照只存了 media_url、没有 last_message_thumb_url。
+          // 兜底三：历史快照只存了 media_url、没有 last_message_thumb_url，
+          // 或旧版 selfhost transform 被适配器丢弃导致 thumb_url 与原图相同。
           // 这里就地补算一次（纯同步、无网络），让首屏直接用小图而不是原图；
           // 补算结果随下面的 setStorageSync 回写，下次进页无需再算。
-          if (c.last_message_media_url && !c.last_message_thumb_url) {
+          if (
+            c.last_message_media_url &&
+            (!c.last_message_thumb_url || c.last_message_thumb_url === c.last_message_media_url)
+          ) {
             const thumb = buildThumbUrl(c.last_message_media_url);
-            if (thumb) {
+            if (thumb && thumb !== c.last_message_thumb_url) {
               healedThumb++;
               c = { ...c, last_message_thumb_url: thumb };
             }
@@ -186,10 +190,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
           `[chats-store] ✅ 会话列表已更新: ${conversations.length} 个会话, 耗时 ${Date.now() - startedAt}ms` +
             ` | 最新 last_message_at=${conversations[0]?.last_message_at ?? '-'}${force ? ' (force)' : ''}`,
         );
-        // 指纹未变（id+last_message_at+unread+last_message 全同）跳过 set 与
+        // 指纹未变（id+last_message_at+unread+last_message+pinned/muted 全同）跳过 set 与
         // 快照同步写盘：Realtime 高频触发时多数刷新数据没变，省整表渲染+IO。
+        // ⚠️ pinned/muted 必须入指纹：listConversations 已合并偏好，若指纹不含，
+        //    单独切换免打扰（或已在首位的会话置顶）时刷新结果会被误判「未变」丢弃，
+        //    标识/角标不收敛——这正是此前 chats 页要独立拉偏好的原因之一。
         const fp = (list: typeof conversations) =>
-          list.map((c) => `${c.id}|${c.last_message_at ?? ''}|${c.unread_count ?? ''}|${c.last_message ?? ''}`).join(';');
+          list.map((c) => `${c.id}|${c.last_message_at ?? ''}|${c.unread_count ?? ''}|${c.last_message ?? ''}|${c.pinned ? 1 : 0}${c.muted ? 1 : 0}`).join(';');
         if (get().loaded && fp(get().conversations) === fp(conversations)) {
           logDbg('[chats-store] ⏭️ 会话列表指纹未变，跳过 set 与写盘');
         } else {

@@ -126,3 +126,39 @@
 - 验证：validate、unit、smoke、e2e、frontend-unit、adapter-contract、
   selfhost 构建全绿（数字见发版报告）；部署后 health db/storage=true，
   wx/mail=false 为待 mao 重填 Secret（已知，与本轮无关）。
+
+## 七、第三轮（2.3.0，2026-12-15）完成情况
+
+- **图片缩略图双传落地**（仅 selfhost，legacy 冻结不双传、消费不推导）：
+  发图/头像同批 canvas 产 160px 小图，约定路径 `<dir>/<name>_thumb.jpg`
+  （`src/lib/thumb-path.ts` 纯逻辑+单测），原图回包真实路径后 best-effort
+  上传小图，失败/超时降级原图不阻塞发送；列表/图泡/头像小图优先、
+  点击看原图，旧消息无小图首次 404 后负缓存降级。本地 37 张样本实测：
+  1280px 主图中位 65.6KB → 160px 小图中位 2.9KB（约 4.4%），查看省约
+  95.6% 流量，上传多约 3KB/张。遗留：账号注销后端只删原图，小图成
+  孤儿，后续清理按 `_thumb.jpg` 约定一并删；图泡 200px 显示 160px
+  小图高清屏略软。
+- **依赖**：zustand 4.5.7→5.1.0（唯一 breaking 点 `zustand/shallow`
+  第二参改 `useShallow`，config optimizeDeps 同步）。**eslint 10 阻塞**：
+  eslint-config-taro 锁 eslint ^8、eslint-plugin-react 最新版 peer 上限
+  ^9.7、eslint-plugin-import 上限 ^9，均无 eslint 10 兼容版；落地需
+  放弃 react/import 两组规则或 peer 强行放行实测，属需拍板项，未半升。
+  react 19/vite 8/babel 8/TS 7 被 Taro 4.2 peer 硬锁；Taro 4.3 整栈
+  升级单独一轮。安全档 minor（tailwind 4.3 等）未批量升，避免与功能
+  改动混杂、WXSS 产物需单独核对。
+- **chat 拆分第三步**：抽纯函数 `computeChatLayout()` 预算等式+四态
+  单测；修正输入栏高度算术（INPUT_ROW_HEIGHT 56→60，表情面板/上传条
+  原重叠 4px 消除，单行视觉逐像素不变）。Realtime×typing×where 三角、
+  发送链路、滚动锚定、图片流水线回归面仍大于收益，保留并已给出
+  抽取顺序（typing→polling→where→realtime）待后续轮次。
+- **界面扫尾**：login 输入字号/行高统一+busy 防重入；chats 名字截断
+  结构、摘要行高、三态统一；chat 卡片宽/转写标题/顶栏统计/多选
+  工具栏/chevron 字面量；profile 三行截断+弹层说明段升 text-sm；
+  ping 图例/输入字号；batch 操作行 wrap/标签列/子命令宽/空态；
+  location-track 正文层级/图例截断；OfflineBar 键盘/面板时上浮。
+- **性能去重**：chats prefs 双拉消除（指纹守卫+节流）、where 双查合一、
+  profile-cache 冷启动 memo 共用、chats 行 memo+双 tick 合一、
+  chat store 逐字段 selector。包体积约 1.2M 全主包；batch-diag+
+  location-track 分包约省 81K 主包下载，路由字符串牵动面大，单独一轮。
+- 真机待验：表情面板/上传条贴合（安全区）、缩略图图泡清晰度与旧图
+  降级、login busy、chats 长昵称截断与置顶收敛、断网 pill 位置。

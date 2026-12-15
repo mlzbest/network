@@ -139,7 +139,7 @@ export default defineConfig<'vite'>(async (merge, _env) => {
            *
            * 【为什么清单是这 11 个】不是凭经验列的，而是直接取自 dev server 日志里
            * `✨ new dependencies optimized:` 那一行实际打印的包名——上一轮只补了
-           * `zustand/shallow` 一个，而实际触发重载的是 10 个依赖，所以报错仍复现。
+           * `zustand/react/shallow` 一个，而实际触发重载的是 10 个依赖，所以报错仍复现。
            * 以日志为准，不要以「哪个页面用到」为准。
            *
            * 【为什么用 vite 插件而不是 Taro 的 prebundle】Taro 的 `compiler.prebundle`
@@ -162,7 +162,7 @@ export default defineConfig<'vite'>(async (merge, _env) => {
               '@tarojs/plugin-framework-react/dist/runtime',
               'react-dom/client',
               'zustand',
-              'zustand/shallow',
+              'zustand/react/shallow',
               '@supabase/supabase-js',
             ];
             // 构建期日志：确认插件真的被 Taro 调用、且 include 已注入（排查「配置写了不生效」的第一依据）

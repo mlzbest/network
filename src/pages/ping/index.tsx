@@ -449,7 +449,7 @@ export default function PingPage() {
       {/* 输入区 */}
       <View className="bg-card border border-border rounded-lg p-4 mb-3">
         <Input
-          className="w-full bg-transparent text-foreground"
+          className="w-full bg-transparent text-foreground text-sm"
           value={inputValue}
           onInput={(e) => setInputValue(e.detail.value)}
           placeholder="输入域名或IP地址（可带端口）"
@@ -526,11 +526,11 @@ export default function PingPage() {
           <View className="px-4 pb-4 space-y-2">
             {LAYER_LEGEND.map((l) => (
               <View key={l.name} className="flex flex-row items-center py-3 active:bg-muted" onClick={() => handleLegendNav(l.groupKey)}>
-                <View className="flex flex-row items-center mr-2 shrink-0" style={{ minWidth: '84px' }}>
-                  <Text className="text-primary text-xs">{l.name}</Text>
+                <View className="flex flex-row items-center mr-2 shrink-0" style={{ minWidth: '96px' }}>
+                  <Text className="text-primary text-xs whitespace-nowrap">{l.name}</Text>
                   <View className="i-lucide-chevron-right w-3 h-3 text-primary" />
                 </View>
-                <Text className="text-muted-foreground text-xs flex-1 leading-relaxed">{l.desc}</Text>
+                <Text className="text-muted-foreground text-xs flex-1 min-w-0 leading-relaxed">{l.desc}</Text>
               </View>
             ))}
           </View>

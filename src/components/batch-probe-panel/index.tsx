@@ -29,7 +29,7 @@ import {
   locationTitle,
   openLocationOnMap,
 } from '@/lib/location-message';
-import { compressImageFilesBatch, publicMediaUrl, selectMediaFiles, selectMessageFile, uploadToSupabase } from '@/lib/upload';
+import { compressImageFilesWithThumbsBatch, publicMediaUrl, selectMediaFiles, selectMessageFile, uploadImageWithThumb, uploadToSupabase } from '@/lib/upload';
 import { formatFileSize, uploadChatFile } from '@/lib/file-message';
 import {
   formatPresenceLabel,
@@ -938,17 +938,22 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
         // 压缩：走批量版而非单张版——小程序端批量版一次导航压完整批，
         // 单张版每张图各拉起一轮 canvas 宿主页，多图时会被微信连续导航限制拒绝。
         let toUpload = picked[0];
+        let thumbUpload: typeof picked[0] | null = null;
         try {
-          const compressed = await compressImageFilesBatch(picked, { maxSide: 1280, quality: 0.82 });
+          // 与聊天页发图同链路：同批产 1280 原图 + 160 小图双传
+          const compressed = await compressImageFilesWithThumbsBatch(picked, { maxSide: 1280, quality: 0.82 });
           if (runIdRef.current !== myRun) return;
-          if (compressed[0]) toUpload = compressed[0];
+          if (compressed[0]) {
+            toUpload = compressed[0].main;
+            thumbUpload = compressed[0].thumb;
+          }
         } catch (e: any) {
-          // 压缩失败不阻断：compressImageFilesBatch 内部已按「回退原图」处理，
-          // 这里只记日志，继续用原图上传。
+          // 压缩失败不阻断：批量压缩内部已按「回退原图」处理，
+          // 这里只记日志，继续用原图上传（无小图，消费侧降级）。
           logDbg('[batch] ✉️ 图片压缩异常，回退原图上传:', e?.message || e);
         }
 
-        const up = await uploadToSupabase(toUpload, { bucket: 'chat-media' });
+        const up = await uploadImageWithThumb(toUpload, thumbUpload, { bucket: 'chat-media' });
         if (runIdRef.current !== myRun) return;
         if (!up.success || !up.data?.path) {
           logDbg('[batch] ✉️ 图片上传失败:', up.error);
@@ -1736,15 +1741,17 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
    * 【为什么不用固定宽度】用户要求「根据子命令长短自适应框的宽度」。固定宽度下
    * 短子命令（place）会留一大片空白、长子命令会被截断。
    * 【为什么按字符数估算而不是测量真实文本宽度】小程序没有同步的文本测量 API，
-   * 而子命令是纯 ASCII 英文单词、字号固定（text-sm），字符数 × 8px 已足够准。
+   * 而子命令是纯 ASCII 英文单词、字号固定（text-sm），字符数 × 9px 已足够准
+   * （8px 时宽字符多的子命令如 message 会贴边截断，故上调系数而非降字号——
+   * 与命令框 text-sm 保持同一可读口径）。
    * 中文按 2 个字符宽计，将来若出现中文子命令也不会算窄。
-   * 【为什么夹在 [72, 132]】下限保证「place + 箭头 + 左右 padding」不挤；
+   * 【为什么夹在 [72, 148]】下限保证「place + 箭头 + 左右 padding」不挤；
    * 上限保证再长的子命令也不会把输入框压到无法输入。
    * ⚠️ 这是「跨端兼容修正」性质的 inline style（宽度必须按内容动态算，Tailwind
    *    任意值类名在小程序下不生效），符合项目「style 只用于跨端兼容修正」的约定。
    */
   const checkSubWidth = useMemo(
-    () => Math.min(132, Math.max(72, CHECK_SUB_LABELS[checkSubIndex].length * 8 + 40)),
+    () => Math.min(148, Math.max(72, CHECK_SUB_LABELS[checkSubIndex].length * 9 + 40)),
     [checkSubIndex],
   );
 
@@ -1793,7 +1800,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             手写数组必然漏改，派生后新增子命令只需改 check-command.ts 一处。
             【为什么宽度按文案长度算】用户要求「根据子命令长短自适应框的宽度」：固定宽度下
             短子命令（place）会留一大片空白、长子命令会被截断。这里按字符数估算宽度
-            （中文按 2 个字符宽计），再夹在 [72, 132] 之间——下限保证「place + 箭头」不挤，
+            （中文按 2 个字符宽计），再夹在 [72, 148] 之间——下限保证「place + 箭头」不挤，
             上限保证不会把输入框压到无法输入。
             ⚠️ 这是彩蛋通道，不对外公布：只显示英文子命令名，**不带中文释义**，
                也不加任何「输入框该填什么」的引导文案——多一行说明就等于把暗号公开了。
@@ -1946,7 +1953,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             return (
               <View key={`${li}_${line.text}`} className="flex flex-row items-start mt-1">
                 {hasLabel && (
-                  <Text selectable className="text-xs text-muted-foreground leading-relaxed w-16">
+                  <Text selectable className="text-xs text-muted-foreground leading-relaxed w-20 shrink-0">
                     {label}
                   </Text>
                 )}
@@ -1967,7 +1974,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
                  放在正文下面符合阅读顺序。
               ⚠️ 样式照抄下方单步结果的「复制结果」按钮（border + i-lucide 图标 + text-xs），
                  保持同一页面内操作按钮观感一致。 */}
-          <View className="flex flex-row items-center justify-end mt-2">
+          <View className="flex flex-row flex-wrap items-center justify-end gap-2 mt-2">
             <View
               className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted"
               onClick={handleCopyCheckResult}
@@ -1977,7 +1984,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             </View>
             {checkResult.coords && (
               <View
-                className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
+                className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted"
                 onClick={() => handleOpenMap(checkResult.coords!)}
               >
                 <View className="i-lucide-map-pin w-3 h-3 text-muted-foreground mr-1" />
@@ -1990,7 +1997,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               (checkResult.track.mine.length + checkResult.track.peer.length >= 1 ||
                 Boolean(checkResult.track.fallbackMine || checkResult.track.fallbackPeer)) && (
                 <View
-                  className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
+                  className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted"
                   onClick={handleOpenTrack}
                 >
                   <View className="i-lucide-map-pin w-3 h-3 text-muted-foreground mr-1" />
@@ -1999,7 +2006,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               )}
             {checkResult.coords && (
               <View
-                className="flex flex-row items-center px-3 py-3 rounded-md border border-border ml-2 active:bg-muted"
+                className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted"
                 onClick={() => handleCopyCoords(checkResult.coords!)}
               >
                 <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
@@ -2007,6 +2014,18 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
               </View>
             )}
           </View>
+        </View>
+      )}
+
+      {/* 空态（仅独立批量诊断页）：尚无任何结果时与 ping 页空态同口径
+          （图标 w-16 + text-sm 居中），避免输入区下方一片空白像没加载完。
+          卡片外壳模式（ping 页折叠区）不画，免得在已有内容里再占一块。 */}
+      {!withCardShell && checkResult === null && result === undefined && !pending && !checkRunning && (
+        <View className="flex flex-col items-center justify-center py-12 px-8">
+          <View className="i-lucide-list-checks w-16 h-16 text-muted-foreground mb-4" />
+          <Text className="text-muted-foreground text-sm text-center leading-relaxed">
+            选择指令并填写目标后开始测试，结果将在这里展示{'\n'}仅检测自有或已获授权目标
+          </Text>
         </View>
       )}
 
@@ -2020,12 +2039,12 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
             pending={pending}
             onRetry={handleRetry}
           />
-          <View className="flex flex-row items-center justify-end mt-1">
+          <View className="flex flex-row flex-wrap items-center justify-end gap-2 mt-1">
             <View className="flex flex-row items-center px-3 py-3 rounded-md border border-border active:bg-muted" onClick={handleCopy}>
               <View className="i-lucide-copy w-3 h-3 text-muted-foreground mr-1" />
               <Text className="text-muted-foreground text-xs">复制结果</Text>
             </View>
-            <View className="px-3 py-3 ml-1 active:opacity-60" onClick={() => onDeepDiagnose(normalizeTarget(target) ?? target)}>
+            <View className="px-3 py-3 active:opacity-60" onClick={() => onDeepDiagnose(normalizeTarget(target) ?? target)}>
               <Text className="text-primary text-xs">全量诊断</Text>
             </View>
           </View>

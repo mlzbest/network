@@ -1,6 +1,7 @@
 import Taro from "@tarojs/taro"
-import { supabase } from "@/supabase/client"
+import { isSelfhost, supabase } from "@/supabase/client"
 import { abortResizeBatch, resizeImageByCanvas, resizeImagesByCanvas } from "./image-resizer"
+import { THUMB_MAX_SIDE, THUMB_QUALITY, thumbPathForStoragePath } from "./thumb-path"
 import { logDbg, logWarn, logErr } from './logger';
 
 /**
@@ -385,6 +386,206 @@ function finalizeCompressedMp(
   return out
 }
 
+
+/** 一张图同批产出的「原图（压缩版）+ 160px 小图」；thumb 为 null 表示
+ *  本张没有小图（legacy/原图已 ≤160px/canvas 失败），消费侧降级原图。 */
+export interface ImageWithThumb {
+  main: MiniProgramFileInput | File
+  thumb: (MiniProgramFileInput | File) | null
+}
+
+/**
+ * 批量压缩 + 同批产小图（缩略图双传生产者，chat 发图/头像共用）。
+ *
+ * selfhost 存储忽略 transform，列表/图泡/头像若拉原图纯浪费流量；
+ * 这里在**同一次 canvas 宿主页导航**里把每张图的原图任务（1280/400）
+ * 与小图任务（160）交错排进同一批（main0,thumb0,main1,thumb1…），
+ * 不新增页面跳转。onItem 在某张的原图与小图都落定后回调，
+ * 上层据此边压边传；小图失败只让该张 thumb=null，绝不拖垮原图。
+ *
+ * legacy 冻结：不双传（Supabase transform 服务端缩放可用），
+ * 直接委托 compressImageFilesBatch，行为与历史完全一致。
+ * 原图最长边已 ≤160px 时 resizer 原样返回源文件，此时不产小图
+ * （原图本身就是小图，且避免把 png 字节冒充 `_thumb.jpg` 上传）。
+ */
+export async function compressImageFilesWithThumbsBatch(
+  files: (MiniProgramFileInput | File)[],
+  target: { maxSide: number; quality?: number },
+  onItem?: (index: number, item: ImageWithThumb) => void,
+  shouldAbort?: () => boolean,
+): Promise<ImageWithThumb[]> {
+  if (!isSelfhost) {
+    const mains = await compressImageFilesBatch(files, target, (i, f) =>
+      onItem?.(i, { main: f, thumb: null }),
+    )
+    return mains.map((main) => ({ main, thumb: null }))
+  }
+
+  const isMp = Taro.getEnv() === Taro.ENV_TYPE.WEAPP
+  const quality = target.quality ?? 0.82
+  const outcomes: ImageWithThumb[] = new Array(files.length)
+  let abortedFlag = false
+  const aborted = () => abortedFlag || (!!shouldAbort?.() && (abortedFlag = true))
+
+  if (!isMp) {
+    // H5：纯 canvas 无跨页约束，原图与小图并发产出
+    await Promise.all(
+      files.map(async (f, i) => {
+        const [main, thumbRaw] = await Promise.all([
+          compressImageFile(f, target),
+          compressImageFile(f, { maxSide: THUMB_MAX_SIDE, quality: THUMB_QUALITY }),
+        ])
+        // compressImageFile 跳过/失败时原样返回入参：那不是真小图，丢弃
+        const thumb = thumbRaw !== f && (thumbRaw as File).size < (main as File).size ? thumbRaw : null
+        outcomes[i] = { main, thumb }
+        if (!aborted()) onItem?.(i, outcomes[i])
+      }),
+    )
+    return outcomes
+  }
+
+  // 小程序：原图任务沿用 compressImageFilesBatch 的体积预筛
+  // （字节远小于目标边长平方的原样用）；小图任务恒排入，
+  // resizer 内部按真实尺寸预筛（≤160px 原样返回 → 判为无小图）。
+  const sizes: number[] = new Array(files.length)
+  const tasks: { index: number; kind: 'main' | 'thumb'; src: string; maxSide: number; quality: number }[] = []
+  const pendingParts: { main?: MiniProgramFileInput | File; thumb?: (MiniProgramFileInput | File) | null; mainDone: boolean; thumbDone: boolean }[] =
+    files.map(() => ({ mainDone: false, thumbDone: false }))
+
+  const settlePart = (index: number) => {
+    const p = pendingParts[index]
+    if (!p.mainDone || !p.thumbDone || outcomes[index]) return
+    outcomes[index] = { main: p.main ?? files[index], thumb: p.thumb ?? null }
+    if (!aborted()) onItem?.(index, outcomes[index])
+  }
+
+  for (let i = 0; i < files.length; i += 1) {
+    if (aborted()) break
+    const mp = files[i] as MiniProgramFileInput
+    sizes[i] = mp.size || (await statMpSize(mp.tempFilePath))
+    if (sizes[i] && sizes[i] < target.maxSide * target.maxSide) {
+      pendingParts[i].main = files[i]
+      pendingParts[i].mainDone = true
+    } else {
+      tasks.push({ index: i, kind: 'main', src: mp.tempFilePath, maxSide: target.maxSide, quality })
+    }
+    tasks.push({ index: i, kind: 'thumb', src: mp.tempFilePath, maxSide: THUMB_MAX_SIDE, quality: THUMB_QUALITY })
+    settlePart(i)
+  }
+
+  if (tasks.length > 0 && !aborted()) {
+    const results = await resizeImagesByCanvas(
+      tasks.map((t) => ({ src: t.src, maxSide: t.maxSide, quality: t.quality })),
+      (subIndex, r) => {
+        if (aborted()) return
+        const t = tasks[subIndex]
+        const original = files[t.index] as MiniProgramFileInput
+        if (t.kind === 'main') {
+          pendingParts[t.index].main = finalizeCompressedMp(original, sizes[t.index], r, t.index)
+          pendingParts[t.index].mainDone = true
+        } else {
+          // 小图 best-effort：失败/原图已 ≤160px（原样返回源路径）→ 无小图
+          pendingParts[t.index].thumb =
+            r.ok && r.tempFilePath && r.tempFilePath !== original.tempFilePath
+              ? { ...original, tempFilePath: r.tempFilePath, size: 0, type: 'image/jpeg', name: generateFileName('jpg') }
+              : null
+          if (!pendingParts[t.index].thumb) {
+            logDbg(`[upload] 🖼️ 第 ${t.index + 1} 张无小图（${r.ok ? '原图已够小' : r.error || 'canvas 失败'}），降级原图`)
+          }
+          pendingParts[t.index].thumbDone = true
+        }
+        settlePart(t.index)
+      },
+    )
+    if (aborted()) abortResizeBatch()
+    // 兜底：onItem 未覆盖到的项（理论上不应发生）
+    tasks.forEach((t, sub) => {
+      const p = pendingParts[t.index]
+      if (t.kind === 'main' && !p.mainDone) {
+        p.main = finalizeCompressedMp(files[t.index] as MiniProgramFileInput, sizes[t.index], results[sub], t.index)
+        p.mainDone = true
+      }
+      if (t.kind === 'thumb' && !p.thumbDone) {
+        const r = results[sub]
+        const original = files[t.index] as MiniProgramFileInput
+        p.thumb =
+          r?.ok && r.tempFilePath && r.tempFilePath !== original.tempFilePath
+            ? { ...original, tempFilePath: r.tempFilePath, size: 0, type: 'image/jpeg', name: generateFileName('jpg') }
+            : null
+        p.thumbDone = true
+      }
+      settlePart(t.index)
+    })
+  } else if (aborted()) {
+    abortResizeBatch()
+  }
+
+  return outcomes.map((o, i) => o ?? { main: files[i], thumb: null })
+}
+
+/** 小图上传等待上限：超时不再阻塞发消息（底层请求继续跑，传完即生效，
+ *  没传完消费侧 404 降级原图）。 */
+const THUMB_UPLOAD_TIMEOUT_MS = 10_000
+
+/**
+ * best-effort 上传小图到约定路径（原图真实落点路径推导，见 thumb-path）。
+ * 必须在原图上传成功后调用：selfhost 服务端强制 `<uid>/` 前缀，
+ * 只有回包路径才知道小图该落在哪；推导路径已含 uid 前缀，
+ * 服务端原样落点。任何失败/超时只打日志返回 false，绝不抛错。
+ */
+export async function uploadThumbBestEffort(
+  bucket: string,
+  originalPath: string,
+  thumb: (MiniProgramFileInput | File) | null | undefined,
+): Promise<boolean> {
+  if (!isSelfhost || !thumb) return false
+  const thumbPath = thumbPathForStoragePath(originalPath)
+  if (!thumbPath) return false
+  try {
+    const up = await Promise.race([
+      uploadToSupabase(thumb, { bucket, overridePath: thumbPath }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), THUMB_UPLOAD_TIMEOUT_MS)),
+    ])
+    if (!up) {
+      logWarn(`[upload] 🖼️ 小图上传超时（>${THUMB_UPLOAD_TIMEOUT_MS}ms），不阻塞发送，后台继续: ${thumbPath}`)
+      return false
+    }
+    if (!up.success) {
+      logWarn(`[upload] 🖼️ 小图上传失败，降级原图: ${thumbPath}`, up.error)
+      return false
+    }
+    logDbg(`[upload] 🖼️ 小图已双传: ${thumbPath}`)
+    return true
+  } catch (e) {
+    logWarn('[upload] 🖼️ 小图上传异常，降级原图:', e)
+    return false
+  }
+}
+
+/**
+ * 上传原图 + best-effort 双传小图，返回原图公开地址（media_url 口径不变）。
+ * 原图失败按 uploadToSupabase 契约返回 success:false；小图失败不影响结果。
+ * 小图在原图落点确定后、消息发出前上传，尽量让对方收到消息时小图已就绪。
+ */
+export async function uploadImageWithThumb(
+  main: MiniProgramFileInput | File,
+  thumb: (MiniProgramFileInput | File) | null | undefined,
+  options: FileInputOptions,
+): Promise<
+  | { success: true; data: { path: string; url: string; thumbUploaded: boolean }; error?: undefined }
+  | { success: false; data?: undefined; error: string }
+> {
+  const up = await uploadToSupabase(main, options)
+  if (!up.success || !up.data?.path) {
+    return { success: false, error: up.error || '上传失败' }
+  }
+  const thumbUploaded = await uploadThumbBestEffort(options.bucket, up.data.path, thumb)
+  return {
+    success: true,
+    data: { path: up.data.path, url: publicMediaUrl(options.bucket, up.data.path), thumbUploaded },
+  }
+}
+
 /**
  * 头像专用：压缩 + 上传，且保证「上传成功的必然是压缩版」。
  * 与 compressImageFile 的区别是这里**不允许静默回退原图**——
@@ -399,7 +600,12 @@ export async function compressAndUploadAvatar(
   const before = isMp
     ? ((file as MiniProgramFileInput).size || (await statMpSize((file as MiniProgramFileInput).tempFilePath)))
     : (file as File).size;
-  const compressed = await compressImageFile(file, { maxSide: 400, quality: 0.85 })
+  // 同批产 400 主图 + 160 小图（selfhost 双传，legacy 仅主图）；
+  // 主图体积校验口径不变：压不动仍拒绝上传，小图失败不影响头像本身。
+  const [{ main: compressed, thumb }] = await compressImageFilesWithThumbsBatch([file], {
+    maxSide: 400,
+    quality: 0.85,
+  })
   const after = isMp
     ? ((compressed as MiniProgramFileInput).size || (await statMpSize((compressed as MiniProgramFileInput).tempFilePath)))
     : (compressed as File).size;
@@ -408,9 +614,9 @@ export async function compressAndUploadAvatar(
     throw new Error('头像压缩未生效，请重新选择一张较小的图片或稍后重试')
   }
   const path = `av400-${generateFileName('jpg')}`
-  const up = await uploadToSupabase(compressed, { bucket, overridePath: path })
+  const up = await uploadImageWithThumb(compressed, thumb, { bucket, overridePath: path })
   if (!up.success || !up.data?.path) throw new Error(up.error || '头像上传失败')
-  const publicUrl = publicMediaUrl(bucket, up.data.path)
+  const publicUrl = up.data.url
   logDbg(`[upload] ✅ 头像已压缩上传 ${after} bytes:`, publicUrl.slice(0, 70))
   return { publicUrl, path: up.data.path, size: after }
 }

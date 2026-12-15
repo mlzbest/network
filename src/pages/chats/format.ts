@@ -67,7 +67,7 @@ export function formatVoiceDuration(raw?: string): string {
 
 /**
  * 摘要行是否需要展示左侧缩略图（目前仅图片消息有 media_url 可用）。
- * 优先用服务端缩放好的小图地址（64×64），缺失时降级回原图直链——
+ * 优先用小图地址（selfhost 双传约定小图/legacy transform），缺失或加载失败时降级回原图直链——
  * 宁可多耗一点流量也不能让列表画不出图。
  */
 export function getSummaryThumbUrl(item: ConversationWithPeer): string {

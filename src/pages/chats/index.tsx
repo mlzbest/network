@@ -4,8 +4,8 @@ import { useChatsStore, invalidateInflightFetch } from '@/store/chats-store';
 import { useAuthStore } from '@/store/auth-store';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { isAuthReady } from '@/lib/auth-ready';
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { shallow } from 'zustand/shallow';
+import { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useProfilesStore } from '@/store/profiles-store';
 import { getWindowInfo } from '@/lib/system-info';
 import {
@@ -50,6 +50,142 @@ const PAGE_ROUTE = 'pages/chats/index';
 // 在线判定与「最近在线/离线」文案统一抽到 @/lib/online-status（会话列表与聊天详情页共用同一口径）；
 // 登录明细时间格式化统一抽到 @/lib/login-time（两页 + 弹层共用）。
 
+/** 偏好指纹：内容未变时不 setPrefMap，避免整表重渲染（见下方偏好拉取注释） */
+function prefMapFingerprint(map: Map<string, { pinned: boolean; muted: boolean }>): string {
+  return Array.from(map.entries())
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, v]) => `${id}:${v.pinned ? 1 : 0}${v.muted ? 1 : 0}`)
+    .join(';');
+}
+
+interface ConversationRowProps {
+  conversationId: string;
+  peerId: string;
+  name: string;
+  avatarUrl: string;
+  unreadCount: number;
+  pinned: boolean;
+  muted: boolean;
+  justOnline: boolean;
+  timeLabel: string;
+  summaryText: string;
+  /** 摘要缩略图（空串=不画）；原图兜底地址 */
+  thumbUrl: string;
+  thumbFallbackUrl: string;
+  /** 在场圆点色（null=不画，含对方隐藏在场） */
+  dotColor: string | null;
+  presenceText: string | null;
+  loginText: string | null;
+  onOpen: (conversationId: string, peerId: string, name: string) => void;
+  onLongPress: (conversationId: string) => void;
+  onAvatarError: (peerId: string) => void;
+  onThumbError: (conversationId: string) => void;
+}
+
+/**
+ * 会话列表行（memo）：props 只传原始值（字符串/数字/布尔 + 稳定回调），
+ * 在场/登录统计等派生文案由父级每行只算一遍 resolvePresence 后以字符串传入。
+ * 30s tick / 资料心跳触发父级重渲染时，文案未变的行直接跳过重绘。
+ */
+const ConversationRow = memo(function ConversationRow(props: ConversationRowProps) {
+  const {
+    conversationId, peerId, name, avatarUrl, unreadCount, pinned, muted,
+    justOnline, timeLabel, summaryText, thumbUrl, thumbFallbackUrl,
+    dotColor, presenceText, loginText,
+    onOpen, onLongPress, onAvatarError, onThumbError,
+  } = props;
+  return (
+    <View className="relative" onLongPress={() => onLongPress(conversationId)}>
+      {/* 轻提示态给整行加一层极淡的绿色底（inline rgba，小程序下透明度类名会丢，
+          必须走 style），几秒后自动褪去，不遮挡任何可点区域。 */}
+      <View
+        className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border active:bg-muted"
+        style={justOnline ? { backgroundColor: 'var(--success-soft, rgba(21, 128, 61, 0.08))' } : undefined}
+        onClick={() => onOpen(conversationId, peerId, name)}
+      >
+        {/* 外层不裁剪、仅做定位；头像单独放一个 overflow-hidden 圆容器（避免角标被圆形裁剪切掉） */}
+        <View className="relative w-12 h-12 shrink-0">
+          <View className="w-12 h-12 rounded-full bg-secondary overflow-hidden">
+            {avatarUrl ? (
+              <SignedImage
+                url={avatarUrl}
+                className="w-12 h-12"
+                style={{ display: 'block', width: '100%', height: '100%' }}
+                onError={() => onAvatarError(peerId)}
+              />
+            ) : (
+              <View className="w-12 h-12 flex items-center justify-center">
+                <Text className="text-secondary-foreground text-lg font-medium">{name.charAt(0)}</Text>
+              </View>
+            )}
+          </View>
+          {/* 未读角标：数字封顶 99+，min-w+px 使 1 位数成正圆、多位成胶囊；
+              底色 inline var token（小程序调色板类名部分基础库会丢色）；
+              免打扰时灰色。unreadCount=0 时不渲染。 */}
+          {unreadCount > 0 && (
+            <View
+              className="absolute bottom-0 right-0 rounded-full flex items-center justify-center px-1"
+              style={{ backgroundColor: muted ? 'var(--muted-foreground, #9ca3af)' : 'var(--destructive, #dc2626)', minWidth: '18px', height: '18px' }}
+            >
+              <Text className="text-destructive-foreground leading-none" style={{ fontSize: '10px' }}>
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </Text>
+            </View>
+          )}
+          {/* 在场状态角标（三态色由父级 presenceDotColor 算好；隐藏态 dotColor=null 不画） */}
+          {dotColor ? (
+            <View
+              className="absolute top-0 right-0 w-3 h-3 rounded-full"
+              style={{ backgroundColor: dotColor }}
+            />
+          ) : null}
+        </View>
+        <View className="flex-1 min-w-0">
+          <View className="flex items-center justify-between">
+            <View className="flex items-center gap-2 flex-1 min-w-0 overflow-hidden">
+              <Text className="text-foreground font-medium block truncate flex-1 min-w-0">{name}</Text>
+              {pinned && <View className="i-lucide-pin w-4 h-4 text-primary shrink-0" />}
+              {muted && <View className="i-lucide-bell-off w-4 h-4 text-muted-foreground shrink-0" />}
+              {justOnline && (
+                <View className="px-2 py-1 rounded-full bg-secondary shrink-0">
+                  <Text className="text-xs text-primary leading-none">刚刚上线</Text>
+                </View>
+              )}
+            </View>
+            <Text className="text-muted-foreground text-xs shrink-0 ml-2">{timeLabel}</Text>
+          </View>
+          {/* 摘要行：图片消息左侧小缩略图（失败/撤回不画）；flex+min-w-0 保证文案 truncate */}
+          <View className="flex items-center gap-2 mt-1">
+            {!!thumbUrl && (
+              <View className="w-8 h-8 rounded bg-secondary overflow-hidden shrink-0">
+                <SignedImage
+                  url={thumbUrl}
+                  fallbackUrl={thumbFallbackUrl || undefined}
+                  className="w-8 h-8"
+                  style={{ display: 'block', width: '100%', height: '100%' }}
+                  onError={() => onThumbError(conversationId)}
+                />
+              </View>
+            )}
+            <Text
+              className="text-muted-foreground text-sm truncate block flex-1 min-w-0"
+              style={{ lineHeight: 1.3 }}
+            >
+              {summaryText}
+            </Text>
+          </View>
+          {presenceText ? (
+            <Text className="text-muted-foreground text-xs truncate block mt-1">{presenceText}</Text>
+          ) : null}
+          {loginText ? (
+            <Text className="text-muted-foreground text-xs truncate block mt-1">{loginText}</Text>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+});
+
 const ChatsPage = () => {
   const themeClass = useThemeClass();
   const resolvedTheme = useResolvedTheme();
@@ -67,12 +203,35 @@ const ChatsPage = () => {
   const [pickerBusy, setPickerBusy] = useState(false);
   // 会话列表本地搜索（按对方昵称/用户名过滤，不发网络请求）
   const [listKeyword, setListKeyword] = useState('');
-  // 会话偏好（置顶/免打扰）本页独立维护一份：listConversations 已把偏好
-  // 合并进会话行，但 chats-store 的指纹去重不含 pinned/muted，单独切换
-  // 免打扰（或已在首位的会话置顶）时列表行不会被 set 刷新——靠这里的
-  // 独立拉取 + 切换时本地即时更新保证排序/标识/角标立刻收敛，他设备
-  // 切换由 30s 轮询 + 列表刷新触发的拉取收敛。legacy 冻结：不拉取、入口隐藏。
+  // 会话偏好（置顶/免打扰）本页独立维护一份：listConversations 已把偏好合并进
+  // 会话行、chats-store 指纹也已含 pinned/muted，但本页仍保留独立拉取，理由：
+  // ① 本机切换靠本地即时更新（不等网络回包）保证排序/标识/角标立刻收敛；
+  // ② 他设备切换没有 Realtime 事件，只能靠 30s 轮询收敛，整表 fetchConversations
+  //    比单拉偏好重得多。
+  // 去重取舍：独立拉取只在 didShow + 30s 轮询触发（不再随 conversations 每次
+  // 变化重拉），且指纹未变不 setPrefMap，避免无条件新 Map 引用整表重渲染。
+  // legacy 冻结：不拉取、入口隐藏。
   const [prefMap, setPrefMap] = useState<Map<string, { pinned: boolean; muted: boolean }>>(new Map());
+  const prefMapRef = useRef(prefMap);
+  prefMapRef.current = prefMap;
+  const prefFingerprintRef = useRef('');
+  const lastPrefLoadAtRef = useRef(0);
+  const loadPrefs = useCallback(async () => {
+    if (!isSelfhost) return;
+    // 首次进页 effect 与 didShow 可能同帧各触发一次：1.5s 内只真拉一次
+    const now = Date.now();
+    if (now - lastPrefLoadAtRef.current < 1500) return;
+    lastPrefLoadAtRef.current = now;
+    const rows = await fetchConversationPrefs();
+    // 空结果 = 拉取失败降级/从无偏好：不清已有标识（与旧语义一致）
+    if (rows.length === 0) return;
+    const next = new Map(rows.map((r) => [r.conversation_id, { pinned: r.pinned, muted: r.muted }]));
+    const fp = prefMapFingerprint(next);
+    if (fp === prefFingerprintRef.current) return;
+    prefFingerprintRef.current = fp;
+    prefMapRef.current = next;
+    setPrefMap(next);
+  }, []);
   // 消息搜索（selfhost 服务端）：与会话本地过滤共用同一搜索框，结果分区展示
   const [msgHits, setMsgHits] = useState<MessageSearchHit[]>([]);
   const [msgTruncated, setMsgTruncated] = useState(false);
@@ -87,14 +246,13 @@ const ChatsPage = () => {
   // 最近一次「主动刷新」的时刻：didShow 与 Realtime 订阅成功都会补拉一次，
   // 两者相隔通常只有几百毫秒，靠它抑制重复的整表重拉（见 shouldSkipRedundantRefresh）。
   const lastRefreshAtRef = useRef(0);
-  // 「在线/离线」是时间驱动的（心跳超时即离线），光靠事件重拉不够——
-  // 页面可见期间每 30 秒 tick 一次，让绿点与文案在无人改库时也能自动收敛。
-  const [onlineTick, setOnlineTick] = useState(0);
+  // 「在线/离线」与登录统计都是时间驱动的（心跳超时即离线、窗口次数随时间变），
+  // 光靠事件重拉不够——页面可见期间每 30 秒 tick 一次（两路共用同一 tick，
+  // 见下方计时器），让绿点/文案/统计在无人改库时也能自动收敛。
+  const [tick, setTick] = useState(0);
   // 「对方在我离开聊天区期间登录了几次 + 最后登录详细时间」——批量拉取，peerId → stats。
   // 与 chat 详情页同款口径，列表页用 fetchPeerLoginStatsBatch 一次查全部对方（避免逐行 N 请求）。
   const [loginStatsMap, setLoginStatsMap] = useState<Map<string, PeerLoginStats>>(new Map());
-  // 统计重算触发器：窗口锚点与对方登录事件都是时间驱动，需 tick 才能刷新列表统计行。
-  const [statsTick, setStatsTick] = useState(0);
   const lastMessageAtMapRef = useRef<Map<string, string>>(new Map()); // 记录每个会话的最后消息时间戳
   // 对方「登录/下线时间」指纹（id → login|logout）：Realtime profiles UPDATE 与降级轮询
   // 都靠它比对是否变化，避免把无关资料改动（改昵称头像）也当成在线状态刷新。
@@ -111,20 +269,17 @@ const ChatsPage = () => {
     .map((c) => (c.user1_id === user?.id ? c.user2_id : c.user1_id))
     .sort()
     .join(',');
+  // 浅比较：只要这批 peer 的资料对象引用没变（zustand upsert 会换新对象），就不重渲染
+  // zustand v5 移除了 hook 第二参 equality 函数，改用 useShallow 包裹 selector
   const profileById = useProfilesStore(
-    useCallback(
-      (s) => {
-        const picked: Record<string, Profile> = {};
-        for (const id of peerIdsKey ? peerIdsKey.split(',') : []) {
-          const p = s.byId[id];
-          if (p) picked[id] = p;
-        }
-        return picked;
-      },
-      [peerIdsKey],
-    ),
-    // 浅比较：只要这批 peer 的资料对象引用没变（zustand upsert 会换新对象），就不重渲染
-    shallow,
+    useShallow((s) => {
+      const picked: Record<string, Profile> = {};
+      for (const id of peerIdsKey ? peerIdsKey.split(',') : []) {
+        const p = s.byId[id];
+        if (p) picked[id] = p;
+      }
+      return picked;
+    }),
   );
   // 功能⑤：Realtime profiles UPDATE 到达时，只强制重拉那一份资料（比整表重拉会话轻得多）
   const refreshProfiles = useProfilesStore((s) => s.refresh);
@@ -161,10 +316,10 @@ const ChatsPage = () => {
   // 统计窗口 = [上次退回 ping 页时刻, 本次暗号进入时刻]（两个锚点都存在本地 Storage，
   // 与 chat 详情页完全同口径）；fromAt 为空退化为全部历史，toAt 为空等价于「到现在为止」。
   // ⚠️ 不再依赖 profiles.last_seen_boundary_at——那是「本次登录之后」的旧口径。
-  // statsTick 每 30 秒重算一次，让「TA 又登录了」能在列表里收敛成最新次数/在线状态。
+  // tick 每 30 秒重算一次，让「TA 又登录了」能在列表里收敛成最新次数/在线状态。
   // 【防抖】conversations 每次刷新都是新数组引用，若直接依赖它，Realtime 每来一条
   // 消息都会立刻重打一次 login_events 批量查询。这里延迟 800ms 合并连续刷新，
-  // 只对「稳定后」的会话集合查一次；statsTick 变化同样走这条防抖路径。
+  // 只对「稳定后」的会话集合查一次；tick 变化同样走这条防抖路径。
   useEffect(() => {
     // 门控用 isAuthReady：过渡态无 token，login_events 的 RLS 会把请求当匿名挡掉
     if (!isAuthReady() || !user?.id || conversations.length === 0) {
@@ -197,15 +352,9 @@ const ChatsPage = () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [authLoaded, user?.id, conversations, statsTick]);
+  }, [authLoaded, user?.id, conversations, tick]);
   // ⚠️ 依赖里保留 authLoaded 是刻意的：isAuthReady() 读的是 store 快照，不是响应式值，
   //    必须靠 authLoaded 变化来触发本 effect 在「真实登录态到达」后重跑一次。
-
-  // 统计重算计时器：页面可见期间每 30 秒 tick 一次（与在线绿点同款机制）。
-  useEffect(() => {
-    const t = setInterval(() => setStatsTick((n) => n + 1), 30_000);
-    return () => clearInterval(t);
-  }, []);
 
   // navigationStyle custom 后需自绘顶部：状态栏避让 + 胶囊右留白。
   // 胶囊右留白 = 屏宽 - 胶囊左缘 + 8px，保证+号永远落在胶囊左侧可点区。
@@ -343,6 +492,8 @@ const ChatsPage = () => {
     //    Realtime 订阅成功补拉被 1.5s 窗口抑制，避免刚 force 完又立刻重复拉一次。
     lastRefreshAtRef.current = Date.now();
     fetchConversations(true);
+    // 偏好只在 didShow + 30s 轮询拉（指纹未变不 set，见 loadPrefs）
+    void loadPrefs();
     // ⚠️ 这里**不再**调 fetchProfiles()：它内部是 `profiles.select('*')` 全表查询，
     //    每次返回列表都无条件打一次，且与 fetchConversations 的 RPC 抢同一条网络/连接池，
     //    是「返回列表很慢」的隐形拖累。列表所需的对方资料已由 listConversations 内部
@@ -458,25 +609,15 @@ const ChatsPage = () => {
     syncChatsTabBadge(total);
   }, [mergedConversations, user]);
 
-  // 偏好拉取：列表变化后防抖拉一次 + 30s 轮询（他设备切换收敛）。
-  // 拉取失败 fetchConversationPrefs 自降级为空，合并时回退会话行字段，不清标识。
+  // 偏好拉取：仅首次（user 就绪）+ 30s 轮询（他设备切换收敛），didShow 另行触发；
+  // 不再随 conversations 变化重拉（listConversations 已合并偏好，双拉纯浪费），
+  // 且 loadPrefs 内指纹未变不 set。拉取失败自降级为空，不清标识。
   useEffect(() => {
     if (!isSelfhost || !user?.id) return;
-    let cancelled = false;
-    const load = () => {
-      void fetchConversationPrefs().then((rows) => {
-        if (cancelled || rows.length === 0) return;
-        setPrefMap(new Map(rows.map((r) => [r.conversation_id, { pinned: r.pinned, muted: r.muted }])));
-      });
-    };
-    const timer = setTimeout(load, 300);
-    const interval = setInterval(load, 30_000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      clearInterval(interval);
-    };
-  }, [user?.id, conversations]);
+    void loadPrefs();
+    const interval = setInterval(() => void loadPrefs(), 30_000);
+    return () => clearInterval(interval);
+  }, [user?.id, loadPrefs]);
 
   // 消息搜索：关键词防抖 400ms 打服务端；序号守卫防旧响应覆盖新关键词结果。
   // legacy 不发请求（入口文案也不承诺消息搜索），只保留会话本地过滤。
@@ -544,7 +685,7 @@ const ChatsPage = () => {
   // （一次批量查询，10 秒轮询之外的低频兜底），让「时间流逝」本身也能驱动数据更新。
   useEffect(() => {
     const t = setInterval(() => {
-      setOnlineTick((n) => n + 1);
+      setTick((n) => n + 1);
       // ⚠️ 必须 filter(Boolean)：会话列表为空时 peerIdsKey 是空串，而 `''.split(',')`
       //    返回 `['']`（长度 1），会让下面的 length 判断误通过、白发一次 `in('id', [''])` 查询。
       const ids = peerIdsKey ? peerIdsKey.split(',').filter(Boolean) : [];
@@ -926,12 +1067,13 @@ const ChatsPage = () => {
       const next = kind === 'pin' ? { pinned: !item.pinned } : { muted: !item.muted };
       try {
         const saved = await setConversationPref(item.id, next);
-        // 本地即时更新（store 指纹不含偏好，单靠刷新列表可能不触发 set）
-        setPrefMap((prev) => {
-          const map = new Map(prev);
-          map.set(item.id, { pinned: saved.pinned, muted: saved.muted });
-          return map;
-        });
+        // 本地即时更新：不等 fetchConversations 回包，排序/标识/角标立刻收敛；
+        // 同步指纹，下一次轮询拉到相同偏好时不会再 set 整表重渲染。
+        const map = new Map(prefMapRef.current);
+        map.set(item.id, { pinned: saved.pinned, muted: saved.muted });
+        prefMapRef.current = map;
+        prefFingerprintRef.current = prefMapFingerprint(map);
+        setPrefMap(map);
         logDbg(`[chats] ✅ 会话偏好已更新 ${item.id} pinned=${saved.pinned} muted=${saved.muted}`);
         Taro.showToast({
           title: kind === 'pin'
@@ -988,11 +1130,24 @@ const ChatsPage = () => {
     bumpGuard(genRef.current);
   }, [deleteConversation, fetchConversations]);
 
-  const handleOpenChat = useCallback((item: { id: string; peer: { id: string; nickname: string | null; username: string | null } }) => {
-    const peerName = encodeURIComponent(getDisplayName(item.peer.nickname, item.peer.username));
+  // ConversationRow 稳定回调（props 只传原始值，回调引用恒定 memo 才有效）：
+  // 长按需完整 item，经 ref 读最新合并列表，不把 item 对象传进 row。
+  const mergedRef = useRef(mergedConversations);
+  mergedRef.current = mergedConversations;
+  const handleOpenChat = useCallback((conversationId: string, peerId: string, name: string) => {
     Taro.navigateTo({
-      url: '/pages/chat/index?conversationId=' + item.id + '&peerId=' + item.peer.id + '&peerName=' + peerName,
+      url: '/pages/chat/index?conversationId=' + conversationId + '&peerId=' + peerId + '&peerName=' + encodeURIComponent(name),
     });
+  }, []);
+  const handleRowLongPress = useCallback((conversationId: string) => {
+    const item = mergedRef.current.find((c) => c.id === conversationId);
+    if (item) handleLongPress(item);
+  }, [handleLongPress]);
+  const handleAvatarError = useCallback((peerId: string) => {
+    setAvatarErrorIds((prev) => (prev.has(peerId) ? prev : new Set(prev).add(peerId)));
+  }, []);
+  const handleThumbError = useCallback((conversationId: string) => {
+    setThumbErrorIds((prev) => (prev.has(conversationId) ? prev : new Set(prev).add(conversationId)));
   }, []);
 
   usePullDownRefresh(async () => {
@@ -1128,37 +1283,47 @@ const ChatsPage = () => {
       )}
 
       {loadError && conversations.length === 0 ? (
-        <View className="flex flex-col items-center justify-center py-20">
-          <View className="i-lucide-wifi-off w-16 h-16 text-muted-foreground" />
-          <Text className="text-muted-foreground mt-4">列表加载失败，请检查网络</Text>
+        <View className="flex flex-col items-center justify-center py-20 px-8">
+          <View className="i-lucide-wifi-off w-14 h-14 text-muted-foreground" />
+          <Text className="text-muted-foreground text-sm mt-4 text-center">列表加载失败，请检查网络</Text>
           <View
             onClick={() => {
               logDbg('[chats] 点击重试加载会话列表（强制刷新）');
               fetchConversations(true);
             }}
-            className="active:opacity-60 mt-5 px-5 py-2 rounded-full bg-secondary"
+            className="active:opacity-60 mt-5 px-5 py-3 rounded-full bg-secondary"
           >
             <Text className="text-primary text-sm leading-none">点击重试</Text>
           </View>
         </View>
       ) : conversations.length === 0 ? (
-        <View className="flex flex-col items-center justify-center py-20">
-          <View className="i-lucide-message-square w-16 h-16 text-muted-foreground" />
-          <Text className="text-muted-foreground mt-4">还没有会话</Text>
+        <View className="flex flex-col items-center justify-center py-20 px-8">
+          <View className="i-lucide-message-square w-14 h-14 text-muted-foreground" />
+          <Text className="text-muted-foreground text-sm mt-4 text-center">还没有会话</Text>
           <View
             className="mt-5 px-6 py-3 rounded-lg bg-primary active:opacity-60"
             onClick={() => handleStartChat()}
           >
-            <Text className="text-primary-foreground font-medium">新建会话</Text>
+            <Text className="text-primary-foreground text-sm font-medium">新建会话</Text>
           </View>
         </View>
       ) : displayedConversations.length === 0 && msgHits.length === 0 && !msgSearching ? (
-        <View className="flex flex-col items-center justify-center py-20">
-          <Text className="text-muted-foreground">
+        <View className="flex flex-col items-center justify-center py-20 px-8">
+          <View className="i-lucide-search w-14 h-14 text-muted-foreground" />
+          <Text
+            className="text-muted-foreground text-sm mt-4 text-center max-w-full"
+            style={{ wordBreak: 'break-all' }}
+          >
             {msgSearchError
               ? `消息搜索失败：${msgSearchError}`
               : `没有匹配「${listKeyword.trim()}」的${isSelfhost ? '会话或消息' : '会话'}`}
           </Text>
+          <View
+            className="active:opacity-60 mt-5 px-5 py-3 rounded-full bg-secondary"
+            onClick={() => { setListKeyword(''); bumpGuard(genRef.current); }}
+          >
+            <Text className="text-primary text-sm leading-none">清除搜索</Text>
+          </View>
         </View>
       ) : (
         <View>
@@ -1168,228 +1333,93 @@ const ChatsPage = () => {
             const storePeer = profileById[peerId];
             const peer = item.peer || storePeer;
             const name = getDisplayName(peer?.nickname ?? null, peer?.username ?? null);
-            const initial = name.charAt(0);
-            // 若接口 peer 无头像但 store 有更新值，取 store 的
             const avatarUrl = ((storePeer?.avatar_url) || (peer?.avatar_url)) && !avatarErrorIds.has(peerId)
-              ? (storePeer?.avatar_url || peer?.avatar_url)
+              ? (storePeer?.avatar_url || peer?.avatar_url) || ''
               : '';
+            const thumbUrlRaw = getSummaryThumbUrl(item);
+            const thumbUrl = thumbUrlRaw && !thumbErrorIds.has(item.id) ? thumbUrlRaw : '';
+            // 在场判定每行只算一遍（旧实现圆点/文案/登录统计三处各算一次）；
+            // tick 驱动父级重渲染使超时收敛，派生文案不变时 row memo 跳过重绘。
+            void tick;
+            const ps = resolvePresence(
+              storePeer?.presence_state ?? peer?.presence_state,
+              storePeer?.presence_at ?? peer?.presence_at,
+              storePeer?.last_active_at ?? peer?.last_active_at,
+              storePeer?.hide_presence ?? peer?.hide_presence,
+            );
+            // 功能⑦：隐藏态单独短路，绝不落到 formatLastSeen/登录统计暴露活跃情况
+            const legacyOnline = !ps
+              ? isPeerOnline(
+                  storePeer?.last_login_at ?? peer?.last_login_at,
+                  storePeer?.last_logout_at ?? peer?.last_logout_at,
+                  storePeer?.last_active_at ?? peer?.last_active_at,
+                )
+              : false;
+            const dotColor = ps === 'hidden'
+              ? null
+              : ps
+                ? presenceDotColor(ps, resolvedTheme)
+                : legacyOnline
+                  ? presenceDotColors(resolvedTheme).online
+                  : null;
+            let presenceText: string | null = null;
+            if (ps === 'hidden') {
+              presenceText = formatPresenceLabel('hidden');
+            } else if (!ps) {
+              presenceText = formatLastSeen(
+                storePeer?.last_login_at ?? peer?.last_login_at,
+                storePeer?.last_logout_at ?? peer?.last_logout_at,
+                storePeer?.last_active_at ?? peer?.last_active_at,
+              ) || null;
+            } else if (ps === 'online') {
+              presenceText = formatPresenceLabel(ps);
+            } else {
+              // 四个痕迹取最新值（谁最新显示谁），顺序不再代表优先级
+              const since = formatPresenceSince(ps, [
+                storePeer?.presence_at ?? peer?.presence_at,
+                storePeer?.last_logout_at ?? peer?.last_logout_at,
+                storePeer?.last_active_at ?? peer?.last_active_at,
+                storePeer?.last_login_at ?? peer?.last_login_at,
+              ]);
+              const label = formatPresenceLabel(ps);
+              presenceText = since ? `${label} · ${since}` : label;
+            }
+            // 登录统计行：在线只显「已在线」；否则窗口内 count>0 显次数；隐藏/count=0 不占行
+            let loginText: string | null = null;
+            if (ps !== 'hidden') {
+              const online = ps ? ps === 'online' : legacyOnline;
+              if (online) {
+                loginText = '已在线';
+              } else {
+                const st = loginStatsMap.get(peerId);
+                if (st && st.count > 0) {
+                  loginText = `你离开期间登录 ${st.count} 次${st.lastLoggedAt ? ` · 最后 ${formatLoginDetailTime(st.lastLoggedAt)}` : ''}`;
+                }
+              }
+            }
             return (
-              <View
+              <ConversationRow
                 key={item.id}
-                className="relative"
-                onLongPress={() => handleLongPress(item)}
-              >
-                {/* 会话内容。轻提示态给整行加一层极淡的绿色底（inline rgba，小程序下
-                    透明度类名会丢，必须走 style），几秒后自动褪去，不遮挡任何可点区域。 */}
-                <View
-                  className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border active:bg-muted"
-                  style={justOnlineIds.has(peerId) ? { backgroundColor: 'var(--success-soft, rgba(21, 128, 61, 0.08))' } : undefined}
-                  onClick={() => handleOpenChat(item)}
-                >
-                  {/* 外层不裁剪、仅做定位；头像单独放一个 overflow-hidden 圆容器（避免角标被圆形裁剪切掉） */}
-                  <View className="relative w-12 h-12 shrink-0">
-                    <View className="w-12 h-12 rounded-full bg-secondary overflow-hidden">
-                      {avatarUrl ? (
-                        <SignedImage
-                          url={avatarUrl}
-                          className="w-12 h-12"
-                          style={{ display: 'block', width: '100%', height: '100%' }}
-                          onError={() => setAvatarErrorIds((prev) => (prev.has(peerId) ? prev : new Set(prev).add(peerId)))}
-                        />
-                      ) : (
-                        <View className="w-12 h-12 flex items-center justify-center">
-                          <Text className="text-secondary-foreground text-lg font-medium">{initial}</Text>
-                        </View>
-                      )}
-                    </View>
-                    {/* 未读消息角标：头像内部右下角的红色数字徽章。
-                        unread_count 现仅在「确实有未读」时存在，无未读时该节点完全不渲染。
-                        ⚠️ 数字必须封顶显示 99+：三位数会把徽章撑得很宽、压住头像，
-                           而「99+」已经足够表达「很多未读」这个信息。
-                        ⚠️ 尺寸用 min-w + px 而非固定 w：1 位数时是正圆，2-3 位数时自动
-                           横向撑开成胶囊形，不会把数字挤成两行。
-                        ⚠️ 必须 inline backgroundColor（走 var(--destructive) token）：
-                           小程序下调色板类名在部分基础库会丢色（项目统一约定色值走 inline style）。
-                        ⚠️ 数字用 leading-none + 居中：H5 端 flex 容器内 Text 行高撑开
-                           会把数字折成两行溢出圆角块。 */}
-                    {(item.unread_count ?? 0) > 0 && (
-                      <View
-                        className="absolute bottom-0 right-0 rounded-full flex items-center justify-center px-1"
-                        style={{ backgroundColor: item.muted ? 'var(--muted-foreground, #9ca3af)' : 'var(--destructive, #dc2626)', minWidth: '18px', height: '18px' }}
-                      >
-                        <Text className="text-destructive-foreground leading-none" style={{ fontSize: '10px' }}>
-                          {(item.unread_count ?? 0) > 99 ? '99+' : item.unread_count}
-                        </Text>
-                      </View>
-                    )}
-                    {/* 在场状态角标（三态）：在线=绿点、不在当前=灰点、离线=无点。
-                        老账号无在场记录时回退旧的心跳超时判定（仅亮绿点），不给老数据编造灰点。
-                        onlineTick 参与运算：让页面可见期间每 30 秒自动重算一次超时收敛。 */}
-                    {(() => {
-                      void onlineTick;
-                      const ps = resolvePresence(
-                        storePeer?.presence_state ?? peer?.presence_state,
-                        storePeer?.presence_at ?? peer?.presence_at,
-                        storePeer?.last_active_at ?? peer?.last_active_at,
-                        storePeer?.hide_presence ?? peer?.hide_presence,
-                      );
-                      // 功能⑦：对方主动隐藏 → 不渲染任何角标（任何颜色的点都不给，否则等于泄露）
-                      if (ps === 'hidden') return null;
-                      // 配色统一走 presenceDotColor（三态真源）：在线=亮绿、不在当前=琥珀、离线=中灰。
-                      // ⚠️ 离线现在**也画点**（用户要求三态区分更明显）：旧版离线不画点，
-                      //    与「老账号无数据」在视觉上无法区分，看起来像渲染缺失。
-                      // 老账号无在场记录（ps=null）仍回退旧心跳判定，只可能亮绿点，不给老数据编造灰点。
-                      const dotColor = ps
-                        ? presenceDotColor(ps, resolvedTheme)
-                        : isPeerOnline(
-                            storePeer?.last_login_at ?? peer?.last_login_at,
-                            storePeer?.last_logout_at ?? peer?.last_logout_at,
-                            storePeer?.last_active_at ?? peer?.last_active_at,
-                          )
-                          ? presenceDotColors(resolvedTheme).online
-                          : null;
-                      return dotColor ? (
-                        <View
-                          className="absolute top-0 right-0 w-3 h-3 rounded-full"
-                          style={{ backgroundColor: dotColor }}
-                        />
-                      ) : null;
-                    })()}
-                  </View>
-                  <View className="flex-1 min-w-0">
-                    <View className="flex items-center justify-between">
-                      <View className="flex items-center gap-2 min-w-0">
-                        <Text className="text-foreground font-medium block truncate">{name}</Text>
-                        {item.pinned && (
-                          <View className="i-lucide-pin w-4 h-4 text-primary shrink-0" />
-                        )}
-                        {item.muted && (
-                          <View className="i-lucide-bell-off w-4 h-4 text-muted-foreground shrink-0" />
-                        )}
-                        {/* 需求：对方刚由离线变为在线时，名字旁挂一枚小标签（几秒后自动消失）。
-                            放在名字右侧而非整行浮层——不遮挡摘要/时间，也不影响任何点击热区。 */}
-                        {justOnlineIds.has(peerId) && (
-                          <View className="px-2 py-1 rounded-full bg-secondary shrink-0">
-                            <Text className="text-xs text-primary leading-none">刚刚上线</Text>
-                          </View>
-                        )}
-                      </View>
-                      <Text className="text-muted-foreground text-xs shrink-0 ml-2">
-                        {formatTime(item.last_message_at)}
-                      </Text>
-                    </View>
-                    {/* 摘要行：图片消息左侧带一枚小缩略图（加载失败/撤回则不画，退回纯文案）。
-                        flex + min-w-0 保证文案仍可 truncate，不被缩略图挤爆。 */}
-                    {(() => {
-                      const thumbUrl = getSummaryThumbUrl(item);
-                      const showThumb = !!thumbUrl && !thumbErrorIds.has(item.id);
-                      return (
-                        <View className="flex items-center gap-2 mt-1">
-                          {showThumb && (
-                            <View className="w-8 h-8 rounded bg-secondary overflow-hidden shrink-0">
-                              <SignedImage
-                                url={thumbUrl}
-                                className="w-8 h-8"
-                                style={{ display: 'block', width: '100%', height: '100%' }}
-                                onError={() =>
-                                  setThumbErrorIds((prev) => (prev.has(item.id) ? prev : new Set(prev).add(item.id)))
-                                }
-                              />
-                            </View>
-                          )}
-                          <Text className="text-muted-foreground text-sm truncate block flex-1 min-w-0 leading-none">
-                            {item.last_message_revoked ? '[撤回了一条消息]' : summarizeLastMessage(item)}
-                          </Text>
-                        </View>
-                      );
-                    })()}
-                    {/* 对方在场状态文案（三态）：在线→「在线」；不在当前/离线→「{状态} · {痕迹时间}」；
-                        老账号无在场记录时回退旧 formatLastSeen，全空则不占行。onlineTick 驱动超时收敛。 */}
-                    {(() => {
-                      void onlineTick;
-                      const ps = resolvePresence(
-                        storePeer?.presence_state ?? peer?.presence_state,
-                        storePeer?.presence_at ?? peer?.presence_at,
-                        storePeer?.last_active_at ?? peer?.last_active_at,
-                        storePeer?.hide_presence ?? peer?.hide_presence,
-                      );
-                      // 功能⑦：隐藏态必须**单独短路**，绝不能落到下面的 formatLastSeen——
-                      // 那会把登录/心跳时间又算出来，等于绕开隐私设置暴露了活跃情况。
-                      if (ps === 'hidden') {
-                        return (
-                          <Text className="text-muted-foreground text-xs truncate block mt-1">
-                            {formatPresenceLabel('hidden')}
-                          </Text>
-                        );
-                      }
-                      if (!ps) {
-                        const seen = formatLastSeen(
-                          storePeer?.last_login_at ?? peer?.last_login_at,
-                          storePeer?.last_logout_at ?? peer?.last_logout_at,
-                          storePeer?.last_active_at ?? peer?.last_active_at,
-                        );
-                        return seen ? (
-                          <Text className="text-muted-foreground text-xs truncate block mt-1">{seen}</Text>
-                        ) : null;
-                      }
-                      const label = formatPresenceLabel(ps);
-                      if (ps === 'online') {
-                        return (
-                          <Text className="text-muted-foreground text-xs truncate block mt-1">{label}</Text>
-                        );
-                      }
-                      // ⚠️ 缺陷③：四个痕迹**取最新值**（谁最新显示谁），顺序不再代表优先级。
-                      // 旧版按优先级取第一个，presence_at 卡在陈旧退场时刻时会压过持续刷新的心跳。
-                      const since = formatPresenceSince(ps, [
-                        storePeer?.presence_at ?? peer?.presence_at,
-                        storePeer?.last_logout_at ?? peer?.last_logout_at,
-                        storePeer?.last_active_at ?? peer?.last_active_at,
-                        storePeer?.last_login_at ?? peer?.last_login_at,
-                      ]);
-                      return (
-                        <Text className="text-muted-foreground text-xs truncate block mt-1">
-                          {since ? `${label} · ${since}` : label}
-                        </Text>
-                      );
-                    })()}
-                    {/* 登录统计行（三分支，与 chat 详情页同口径）：
-                        ① 对方当前在场为「在线」→ 只显示「已在线」，隐藏窗口次数；
-                        ② 否则窗口内 count>0 → 「你离开期间登录 N 次 · 最后 …」；
-                        ③ count=0 → 不占行。 */}
-                    {(() => {
-                      void onlineTick;
-                      const ps = resolvePresence(
-                        storePeer?.presence_state ?? peer?.presence_state,
-                        storePeer?.presence_at ?? peer?.presence_at,
-                        storePeer?.last_active_at ?? peer?.last_active_at,
-                        storePeer?.hide_presence ?? peer?.hide_presence,
-                      );
-                      // 功能⑦：隐藏者不暴露「已在线」这类活跃结论，整行不渲染
-                      if (ps === 'hidden') return null;
-                      const online = ps
-                        ? ps === 'online'
-                        : isPeerOnline(
-                            storePeer?.last_login_at ?? peer?.last_login_at,
-                            storePeer?.last_logout_at ?? peer?.last_logout_at,
-                            storePeer?.last_active_at ?? peer?.last_active_at,
-                          );
-                      if (online) {
-                        return (
-                          <Text className="text-muted-foreground text-xs truncate block mt-1">已在线</Text>
-                        );
-                      }
-                      const st = loginStatsMap.get(peerId);
-                      if (!st || st.count <= 0) return null;
-                      const lastAt = st.lastLoggedAt;
-                      return (
-                        <Text className="text-muted-foreground text-xs truncate block mt-1">
-                          {`你离开期间登录 ${st.count} 次${lastAt ? ` · 最后 ${formatLoginDetailTime(lastAt)}` : ''}`}
-                        </Text>
-                      );
-                    })()}
-                  </View>
-                </View>
-              </View>
+                conversationId={item.id}
+                peerId={peerId}
+                name={name}
+                avatarUrl={avatarUrl}
+                unreadCount={item.unread_count ?? 0}
+                pinned={!!item.pinned}
+                muted={!!item.muted}
+                justOnline={justOnlineIds.has(peerId)}
+                timeLabel={formatTime(item.last_message_at)}
+                summaryText={item.last_message_revoked ? '[撤回了一条消息]' : summarizeLastMessage(item)}
+                thumbUrl={thumbUrl}
+                thumbFallbackUrl={item.last_message_media_url || ''}
+                dotColor={dotColor}
+                presenceText={presenceText}
+                loginText={loginText}
+                onOpen={handleOpenChat}
+                onLongPress={handleRowLongPress}
+                onAvatarError={handleAvatarError}
+                onThumbError={handleThumbError}
+              />
             );
           })}
           {/* 消息搜索结果区（selfhost 服务端）：与上方会话过滤结果分区共存，
@@ -1423,9 +1453,9 @@ const ChatsPage = () => {
                     <View className="w-10 h-10 rounded-full bg-secondary flex items-center justify-center shrink-0">
                       <Text className="text-secondary-foreground text-base">{peerName.charAt(0)}</Text>
                     </View>
-                    <View className="flex-1 min-w-0">
+                    <View className="flex-1 min-w-0 overflow-hidden">
                       <View className="flex items-center justify-between">
-                        <Text className="text-foreground font-medium block truncate">{peerName}</Text>
+                        <Text className="text-foreground font-medium block truncate flex-1 min-w-0">{peerName}</Text>
                         <Text className="text-muted-foreground text-xs shrink-0 ml-2">
                           {formatTime(hit.created_at)}
                         </Text>

@@ -628,13 +628,13 @@ export default function LocationTrackPage() {
           {loading && (
             <View className="px-4 py-10 flex flex-col items-center justify-center gap-3">
               <View className="i-lucide-loader-2 w-8 h-8 animate-spin text-primary" />
-              <Text className="text-muted-foreground text-xs">正在查询地点…</Text>
+              <Text className="text-muted-foreground text-sm">正在查询地点…</Text>
             </View>
           )}
 
           {!loading && error !== '' && (
             <View className="mx-4 p-4 rounded-lg border border-border">
-              <Text className="text-xs text-destructive leading-relaxed">{error}</Text>
+              <Text className="text-sm text-destructive leading-relaxed">{error}</Text>
               <View
                 className="mt-3 flex flex-row items-center justify-center py-3 rounded-md border border-border active:bg-muted"
                 onClick={() => void load()}
@@ -647,10 +647,10 @@ export default function LocationTrackPage() {
 
           {!loading && error === '' && !hasAny && (
             <View className="mx-4 p-4 rounded-lg border border-border">
-              <Text className="text-xs text-foreground leading-relaxed">
+              <Text className="text-sm text-foreground leading-relaxed">
                 这段时间双方都没有定位记录。
               </Text>
-              <Text className="text-xs text-muted-foreground leading-relaxed mt-2">
+              <Text className="text-sm text-muted-foreground leading-relaxed mt-2">
                 定位只在微信真机上登录或进入详情页时自动上报；H5 预览端不产生记录。
               </Text>
             </View>
@@ -660,12 +660,12 @@ export default function LocationTrackPage() {
             <View className="flex-1">
               {/* 结论条：先给「有没有重合」，这是对比最想知道的答案 */}
               <View className="mx-4 mb-3 p-3 rounded-lg border border-border">
-                <Text className="text-xs text-foreground leading-relaxed">
+                <Text className="text-sm text-foreground leading-relaxed">
                   {sharedPlaces.length > 0
                     ? `双方有 ${sharedPlaces.length} 处地点重合（约 100 米内视为同一处）`
                     : '这段时间双方没有重合的地点'}
                 </Text>
-                <Text className="text-xs text-muted-foreground leading-relaxed mt-1">
+                <Text className="text-sm text-muted-foreground leading-relaxed mt-1">
                   我 {minePlaces.length} 处 · {params.peerName} {peerPlaces.length} 处
                 </Text>
               </View>
@@ -694,10 +694,10 @@ export default function LocationTrackPage() {
               ) : (
                 // H5 端 Map 组件不可用（@supported 不含 h5），只渲染清单作为可读替代
                 <View className="mx-4 p-4 rounded-lg border border-border">
-                  <Text className="text-xs text-foreground leading-relaxed">
+                  <Text className="text-sm text-foreground leading-relaxed">
                     地点地图需要在小程序内查看（H5 预览端无法渲染地图组件）。
                   </Text>
-                  <Text className="text-xs text-muted-foreground leading-relaxed mt-2">
+                  <Text className="text-sm text-muted-foreground leading-relaxed mt-2">
                     下方清单列出了双方去过的全部地点，可直接核对。
                   </Text>
                 </View>
@@ -709,9 +709,9 @@ export default function LocationTrackPage() {
                   <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: sideColors.mine }} />
                   <Text className="text-xs text-muted-foreground leading-none">我</Text>
                 </View>
-                <View className="flex flex-row items-center mr-4">
-                  <View className="w-3 h-3 rounded-sm mr-1" style={{ backgroundColor: sideColors.peer }} />
-                  <Text className="text-xs text-muted-foreground leading-none">
+                <View className="flex flex-row items-center mr-4 min-w-0" style={{ maxWidth: '50%' }}>
+                  <View className="w-3 h-3 rounded-sm mr-1 shrink-0" style={{ backgroundColor: sideColors.peer }} />
+                  <Text className="text-xs text-muted-foreground leading-none truncate block">
                     {params.peerName}
                   </Text>
                 </View>

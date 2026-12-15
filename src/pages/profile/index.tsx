@@ -776,9 +776,9 @@ export default function ProfilePage() {
         className="w-full bg-card border border-border rounded-lg px-4 py-3 flex flex-row items-center justify-between mt-4 active:bg-muted"
         onClick={openEmailModal}
       >
-        <View className="flex flex-col flex-1 overflow-hidden">
+        <View className="flex flex-col flex-1 min-w-0 overflow-hidden mr-3">
           <Text className="text-xs text-muted-foreground">登录邮箱</Text>
-          <Text className={accountEmail ? 'text-foreground mt-1 truncate' : 'text-muted-foreground mt-1'}>
+          <Text className={accountEmail ? 'text-foreground mt-1 truncate block' : 'text-muted-foreground mt-1 truncate block'}>
             {accountEmail || '未设置（建议填写，否则无法接收重置密码邮件）'}
           </Text>
         </View>
@@ -809,7 +809,7 @@ export default function ProfilePage() {
       >
         <View className="flex flex-col flex-1 min-w-0 mr-3">
           <Text className="text-xs text-muted-foreground">在线状态可见性</Text>
-          <Text className="text-foreground mt-1">{myProfile?.hide_presence ? '已隐藏：对方看不到你在不在' : '公开：对方可看到你的在线状态'}</Text>
+          <Text className="text-foreground mt-1 truncate block">{myProfile?.hide_presence ? '已隐藏：对方看不到你在不在' : '公开：对方可看到你的在线状态'}</Text>
         </View>
         <View
           className="w-11 h-11 -mr-3 shrink-0 flex items-center justify-center active:opacity-60"
@@ -888,23 +888,23 @@ export default function ProfilePage() {
       <View className="w-full bg-card border border-border rounded-lg px-4 py-3 mt-4">
         <Text className="text-xs text-muted-foreground">账号与数据</Text>
         <View className="flex flex-row items-center justify-between py-3 border-b border-border active:bg-muted" onClick={() => { setTermsVisible(true); bumpGuard(genRef.current); }}>
-          <View className="flex flex-col">
-            <Text className="text-foreground">用户协议与隐私政策</Text>
-            <Text className="text-xs text-muted-foreground mt-1">数据收集、第三方服务与你的权利</Text>
+          <View className="flex flex-col flex-1 min-w-0 mr-3">
+            <Text className="text-foreground truncate block">用户协议与隐私政策</Text>
+            <Text className="text-xs text-muted-foreground mt-1 truncate block">数据收集、第三方服务与你的权利</Text>
           </View>
           <View className="i-lucide-chevron-right w-5 h-5 text-muted-foreground shrink-0" />
         </View>
         <View className="flex flex-row items-center justify-between py-3 border-b border-border active:bg-muted" onClick={handleExportData}>
-          <View className="flex flex-col">
-            <Text className="text-foreground">导出我的数据</Text>
-            <Text className="text-xs text-muted-foreground mt-1">资料 / 消息 / 位置 / 步数（JSON）</Text>
+          <View className="flex flex-col flex-1 min-w-0 mr-3">
+            <Text className="text-foreground truncate block">导出我的数据</Text>
+            <Text className="text-xs text-muted-foreground mt-1 truncate block">资料 / 消息 / 位置 / 步数（JSON）</Text>
           </View>
-          <Text className="text-xs text-muted-foreground">{exportingData ? '导出中...' : '导出'}</Text>
+          <Text className="text-xs text-muted-foreground shrink-0">{exportingData ? '导出中...' : '导出'}</Text>
         </View>
         <View className="flex flex-row items-center justify-between py-3 active:bg-muted" onClick={openDeleteModal}>
-          <View className="flex flex-col">
-            <Text className="text-destructive">注销账号</Text>
-            <Text className="text-xs text-muted-foreground mt-1">清除个人数据，不可恢复</Text>
+          <View className="flex flex-col flex-1 min-w-0 mr-3">
+            <Text className="text-destructive truncate block">注销账号</Text>
+            <Text className="text-xs text-muted-foreground mt-1 truncate block">清除个人数据，不可恢复</Text>
           </View>
           <View className="i-lucide-chevron-right w-5 h-5 text-muted-foreground shrink-0" />
         </View>
@@ -936,7 +936,7 @@ export default function ProfilePage() {
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">修改昵称</Text>
-            <Text className="block text-xs text-muted-foreground mb-5">昵称会展示在个人资料中，最多 20 个字</Text>
+            <Text className="block text-sm text-muted-foreground mb-5 leading-relaxed">昵称会展示在个人资料中，最多 20 个字</Text>
 
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
               <Input
@@ -979,7 +979,7 @@ export default function ProfilePage() {
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">修改登录邮箱</Text>
-            <Text className="block text-xs text-muted-foreground mb-5">
+            <Text className="block text-sm text-muted-foreground mb-5 leading-relaxed">
               请填写你自己的真实邮箱，验证码将发到新邮箱验证归属。忘记密码时，重置邮件会发到这里；修改后仍可用原来的用户名和密码登录。
             </Text>
 
@@ -1040,7 +1040,7 @@ export default function ProfilePage() {
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">清除本地数据</Text>
-            <Text className="block text-xs text-muted-foreground mb-4">
+            <Text className="block text-sm text-muted-foreground mb-4 leading-relaxed">
               只清除保存在本机的数据，云端的消息与资料不受影响
             </Text>
 
@@ -1093,7 +1093,7 @@ export default function ProfilePage() {
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">在线状态可见性</Text>
-            <Text className="block text-xs text-muted-foreground mb-4">
+            <Text className="block text-sm text-muted-foreground mb-4 leading-relaxed">
               {myProfile?.hide_presence
                 ? '当前已隐藏。对方将看不到你的在线状态，也不会收到你的输入提示。'
                 : '当前公开。对方可看到你在不在、以及最后活跃时间。'}
@@ -1130,7 +1130,7 @@ export default function ProfilePage() {
         >
           <View className="w-full bg-card rounded-xl p-6" onClick={(e) => e.stopPropagation()}>
             <Text className="block text-lg font-bold text-foreground mb-1">确认注销账号</Text>
-            <Text className="block text-xs text-muted-foreground mb-5">
+            <Text className="block text-sm text-muted-foreground mb-5 leading-relaxed">
               输入当前密码后点击「确认注销」，资料、位置、步数与登录记录将被清除且不可恢复。
             </Text>
             <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
@@ -1175,7 +1175,7 @@ export default function ProfilePage() {
             onClick={(e) => e.stopPropagation()}
           >
             <Text className="block text-lg font-bold text-foreground mb-1">{needSetPassword ? '设置密码' : '修改密码'}</Text>
-            <Text className="block text-xs text-muted-foreground mb-5">
+            <Text className="block text-sm text-muted-foreground mb-5 leading-relaxed">
               {needSetPassword
                 ? '你的微信账号尚未设置密码。设置后可用用户名 + 密码登录（至少 6 位）。'
                 : '新密码至少 6 位，修改后请用新密码重新登录'}

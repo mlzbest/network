@@ -1,7 +1,9 @@
 import Taro from '@tarojs/taro';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isSelfhost, supabase, supabaseUrl } from '@/supabase/client';
 import { logDbg, logWarn } from './logger';
+import { initialThumbStage, markThumbFailed, thumbCandidates } from './thumb-path';
+import { publicMediaUrl } from './upload';
 
 /**
  * 媒体签名 URL 前端解析层（selfhost 路径，开关默认关）。
@@ -177,4 +179,58 @@ export function useSignedMediaUrl(raw: string | null | undefined): string {
     };
   }, [raw, needsSigning]);
   return resolved;
+}
+
+/**
+ * 小图优先的媒体地址 hook（缩略图双传消费侧，聊天图泡/头像/列表共用）。
+ *
+ * 候选序列由 thumb-path.thumbCandidates 纯判定：selfhost 原图先试约定
+ * 小图（`_thumb.jpg`），加载失败（旧消息无小图 404/签名过期/网络抖动）
+ * 自动降级原图，绝不裂图；legacy/外链直接原图。显式 fallbackUrl 时
+ * url 视为已算好的小图（如会话列表 transform/约定小图），失败降级它。
+ * 小图与原图都经 useSignedMediaUrl 解析：签名开关开时两者同样走批量
+ * 换签（小图路径与原图同桶同规则），开关关时原样直通。
+ *
+ * 返回 handleError 供 <Image onError> 调用：还有下一候选则切换并返回
+ * true（已降级，调用方不要标记加载失败）；候选耗尽返回 false，
+ * 调用方走原有失败处理（占位/首字母头像等）。小图失败记负缓存，
+ * 本会话内同图重挂载直接原图，不重复发 404。
+ */
+export function useThumbFirstMediaUrl(
+  raw: string | null | undefined,
+  fallbackRaw?: string | null,
+): { src: string; handleError: () => boolean } {
+  const candidates = useMemo(
+    () =>
+      thumbCandidates(raw, {
+        selfhost: isSelfhost,
+        fallbackUrl: fallbackRaw,
+        buildThumbUrl: (bucket, thumbPath) => publicMediaUrl(bucket, thumbPath),
+      }),
+    [raw, fallbackRaw],
+  );
+  const candidatesKey = candidates.join('\n');
+  const [stageState, setStageState] = useState<{ key: string; stage: number }>(() => ({
+    key: candidatesKey,
+    stage: initialThumbStage(candidates),
+  }));
+  // 入参变化（列表行复用/头像更新）时同步重置阶段，避免拿上一张图的
+  // 降级状态渲染新图（渲染期调整 state 是 React 推荐写法，无闪帧）。
+  if (stageState.key !== candidatesKey) {
+    setStageState({ key: candidatesKey, stage: initialThumbStage(candidates) });
+  }
+  const stage = stageState.key === candidatesKey ? stageState.stage : initialThumbStage(candidates);
+  const currentRaw = candidates[Math.min(stage, Math.max(candidates.length - 1, 0))] ?? '';
+  const src = useSignedMediaUrl(currentRaw);
+
+  const handleError = useCallback((): boolean => {
+    if (stage >= candidates.length - 1) return false;
+    // 当前候选是小图且后面还有原图：记负缓存后降级
+    markThumbFailed(candidates[stage]);
+    logDbg('[signed-media] 🖼️ 小图加载失败，降级原图:', candidates[stage].slice(-60));
+    setStageState({ key: candidatesKey, stage: stage + 1 });
+    return true;
+  }, [candidates, candidatesKey, stage]);
+
+  return { src, handleError };
 }

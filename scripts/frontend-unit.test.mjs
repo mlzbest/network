@@ -17,6 +17,9 @@ await esbuild.build({
     contents: `
       export * from ${JSON.stringify(resolve(HERE, '../src/lib/check-command.ts'))};
       export * from ${JSON.stringify(resolve(HERE, '../src/pages/chats/format.ts'))};
+      export * from ${JSON.stringify(resolve(HERE, '../src/lib/thumb-path.ts'))};
+      export * from ${JSON.stringify(resolve(HERE, '../src/pages/chat/layout.ts'))};
+      export * from ${JSON.stringify(resolve(HERE, '../src/pages/chat/constants.ts'))};
     `,
     resolveDir: HERE,
     loader: 'ts',
@@ -117,6 +120,104 @@ check('formatTime 今天/昨天', () => {
   const y = new Date(now.getTime() - 86400000);
   assert.ok(m.formatTime(y.toISOString()).startsWith('昨天 '));
   assert.equal(m.formatTime(null), '');
+});
+
+
+console.log('thumb-path 缩略图双传约定');
+check('thumbPathForStoragePath 推导（uid 前缀/头像/异扩展名）', () => {
+  assert.equal(m.thumbPathForStoragePath('uid1/1730000000000-a1b2c3.jpg'), 'uid1/1730000000000-a1b2c3_thumb.jpg');
+  assert.equal(m.thumbPathForStoragePath('uid1/av400-1730000000000-a1b2c3.jpg'), 'uid1/av400-1730000000000-a1b2c3_thumb.jpg');
+  assert.equal(m.thumbPathForStoragePath('uid1/photo.PNG'), 'uid1/photo_thumb.jpg');
+  assert.equal(m.thumbPathForStoragePath('1730000000000-a1b2c3.gif'), '1730000000000-a1b2c3_thumb.jpg');
+  assert.equal(m.thumbPathForStoragePath('/uid1/a.b/c.webp'), 'uid1/a.b/c_thumb.jpg');
+});
+check('thumbPathForStoragePath 不推导（已是小图/无扩展名/空）', () => {
+  assert.equal(m.thumbPathForStoragePath('uid1/x_thumb.jpg'), null);
+  assert.equal(m.thumbPathForStoragePath('uid1/x_thumb.JPG'), null);
+  assert.equal(m.thumbPathForStoragePath('uid1/noext'), null);
+  assert.equal(m.thumbPathForStoragePath('a.b/noext'), null);
+  assert.equal(m.thumbPathForStoragePath('uid1/name.'), null);
+  assert.equal(m.thumbPathForStoragePath(''), null);
+  assert.equal(m.thumbPathForStoragePath(null), null);
+  assert.equal(m.isThumbPath('https://h/api/storage/public/chat-media/u/x_thumb.jpg?exp=1'), true);
+  assert.equal(m.isThumbPath('u/x.jpg'), false);
+});
+check('parseSelfhostStorageUrl 只认 selfhost 直链', () => {
+  assert.deepEqual(
+    m.parseSelfhostStorageUrl('https://api.example/api/storage/public/chat-media/uid1/x.jpg'),
+    { bucket: 'chat-media', path: 'uid1/x.jpg' },
+  );
+  assert.equal(m.parseSelfhostStorageUrl('https://h/storage/v1/object/public/chat-media/x.jpg'), null);
+  assert.equal(m.parseSelfhostStorageUrl('https://cdn.example/x.jpg'), null);
+  assert.equal(m.parseSelfhostStorageUrl(''), null);
+});
+check('thumbCandidates selfhost 小图优先、legacy/外链直通原图', () => {
+  const build = (bucket, path) => `https://api.example/api/storage/public/${bucket}/${path}`;
+  const orig = 'https://api.example/api/storage/public/chat-media/uid1/x.jpg';
+  assert.deepEqual(m.thumbCandidates(orig, { selfhost: true, buildThumbUrl: build }),
+    ['https://api.example/api/storage/public/chat-media/uid1/x_thumb.jpg', orig]);
+  // legacy 模式不推导（不发注定 404 的请求）
+  assert.deepEqual(m.thumbCandidates(orig, { selfhost: false, buildThumbUrl: build }), [orig]);
+  const legacy = 'https://h/storage/v1/object/public/chat-media/x.jpg';
+  assert.deepEqual(m.thumbCandidates(legacy, { selfhost: true, buildThumbUrl: build }), [legacy]);
+  assert.deepEqual(m.thumbCandidates('https://cdn.example/x.jpg', { selfhost: true, buildThumbUrl: build }),
+    ['https://cdn.example/x.jpg']);
+  // 已是小图不再推导
+  const thumb = 'https://api.example/api/storage/public/chat-media/uid1/x_thumb.jpg';
+  assert.deepEqual(m.thumbCandidates(thumb, { selfhost: true, buildThumbUrl: build }), [thumb]);
+  assert.deepEqual(m.thumbCandidates('', { selfhost: true, buildThumbUrl: build }), []);
+  assert.deepEqual(m.thumbCandidates(null, { selfhost: true }), []);
+});
+check('thumbCandidates 显式 fallback（列表小图→原图）', () => {
+  assert.deepEqual(m.thumbCandidates('thumb-url', { selfhost: true, fallbackUrl: 'orig-url' }),
+    ['thumb-url', 'orig-url']);
+  assert.deepEqual(m.thumbCandidates('same', { selfhost: true, fallbackUrl: 'same' }), ['same']);
+});
+check('小图失败负缓存决定起始阶段', () => {
+  const cands = ['https://h/x_thumb.jpg', 'https://h/x.jpg'];
+  assert.equal(m.initialThumbStage(cands), 0);
+  m.markThumbFailed(cands[0]);
+  assert.equal(m.isThumbFailed(cands[0]), true);
+  assert.equal(m.initialThumbStage(cands), 1, '已知 404 的小图重挂载直接原图');
+  assert.equal(m.initialThumbStage(['https://h/only.jpg']), 0);
+});
+
+console.log('chat/layout 键盘预算四态');
+check('无键盘单行：总扣减 228 与修正前一致', () => {
+  const l = m.computeChatLayout({ keyboardOffset: 0, showEmojiPanel: false, composerTextH: 24, windowHeight: 800 });
+  assert.deepEqual(l, {
+    effectiveKeyboardOffset: 0, composerRowH: 60, emojiPanelH: 0,
+    bottomStackH: 60, reserveBase: 168, messageAreaH: 572, viewportH: 572,
+  });
+});
+check('键盘 300 单行：键盘只扣一次', () => {
+  const l = m.computeChatLayout({ keyboardOffset: 300, showEmojiPanel: false, composerTextH: 24, windowHeight: 800 });
+  assert.equal(l.effectiveKeyboardOffset, 300);
+  assert.equal(l.bottomStackH, 360);
+  assert.equal(l.reserveBase, 168);
+  assert.equal(l.messageAreaH, 272);
+  assert.equal(l.viewportH, 272);
+});
+check('表情面板：残留键盘高清零，总扣减 442 与修正前一致', () => {
+  const l = m.computeChatLayout({ keyboardOffset: 300, showEmojiPanel: true, composerTextH: 24, windowHeight: 800 });
+  assert.equal(l.effectiveKeyboardOffset, 0);
+  assert.equal(l.emojiPanelH, 288);
+  assert.equal(l.bottomStackH, 348);
+  assert.equal(l.reserveBase, 94);
+  assert.equal(l.messageAreaH, 358);
+});
+check('5 行 + 键盘：composerRowH=154 实际构成，viewport 保底 200', () => {
+  const l = m.computeChatLayout({ keyboardOffset: 300, showEmojiPanel: false, composerTextH: 120, windowHeight: 800 });
+  assert.equal(l.composerRowH, 154);
+  assert.equal(l.bottomStackH, 454);
+  assert.equal(l.messageAreaH, 178);
+  assert.equal(l.viewportH, 200);
+});
+check('2 行增量与 windowHeight 兜底', () => {
+  const l = m.computeChatLayout({ keyboardOffset: 0, showEmojiPanel: false, composerTextH: 48, windowHeight: 0 });
+  assert.equal(l.composerRowH, 82);
+  assert.equal(l.messageAreaH, 667 - 168 - 82);
+  assert.equal(m.INPUT_ROW_HEIGHT, 60);
 });
 
 console.log(`\nfrontend-unit: ${passed} passed${process.exitCode ? ', FAILURES above' : ''}`);
