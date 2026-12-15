@@ -31,6 +31,8 @@ const { normalizePrefFlag, escapeLikePattern, buildSearchSnippet, normalizeSearc
   await import('../src/data/prefs-search.js');
 const { hashPassword, verifyPassword, verifyPasswordDetailed, isBcryptHash, isScryptHash } =
   await import('../src/auth/password.js');
+const { thumbPathForStoragePath, withThumbCompanions } =
+  await import('../src/storage/thumb-path.js');
 
 let passed = 0;
 let failed = 0;
@@ -822,6 +824,45 @@ await check('normalizeSearchLimit 默认 30 封顶 50', () => {
 await check('conversation_prefs 不登记 schema-map（/api/db 不可达）', async () => {
   const r = await runQuery({ op: 'select', table: 'conversation_prefs' }, 'u1');
   assert.ok(r.error);
+});
+
+console.log('注销清理小图推导（_thumb.jpg 约定）');
+await check('图片原图推导同目录小图（消息图/头像/png 原图恒 jpg 小图）', () => {
+  assert.equal(
+    thumbPathForStoragePath('u1/1730000000000-a1b2c3.jpg'),
+    'u1/1730000000000-a1b2c3_thumb.jpg',
+  );
+  assert.equal(
+    thumbPathForStoragePath('u1/av400-1730000000000-a1b2c3.jpg'),
+    'u1/av400-1730000000000-a1b2c3_thumb.jpg',
+  );
+  assert.equal(thumbPathForStoragePath('u1/x.PNG'), 'u1/x_thumb.jpg');
+  assert.equal(thumbPathForStoragePath('u1/x.webp'), 'u1/x_thumb.jpg');
+});
+await check('非图片/已是小图/无扩展名不推导（不误删语音文件旁的同名小图）', () => {
+  for (const p of [
+    'u1/voice.m4a', 'u1/doc.pdf', 'u1/clip.mp4', 'u1/x_thumb.jpg',
+    'u1/X_THUMB.JPG', 'u1/noext', 'a.b/c', 'u1/name.', '', null, undefined,
+  ]) {
+    assert.equal(thumbPathForStoragePath(p as never), null, `${p} 不应推导`);
+  }
+});
+await check('withThumbCompanions 展开原图+小图并去重（重复引用/小图已被引用）', () => {
+  const refs = withThumbCompanions([
+    { bucket: 'chat-media', path: 'u1/a.jpg' },
+    { bucket: 'chat-media', path: 'u1/a.jpg' },
+    { bucket: 'avatars', path: 'u1/av400-b.jpg' },
+    { bucket: 'chat-media', path: 'u1/voice.m4a' },
+    { bucket: 'chat-media', path: 'u1/c_thumb.jpg' },
+  ]);
+  assert.deepEqual(refs, [
+    { bucket: 'chat-media', path: 'u1/a.jpg' },
+    { bucket: 'chat-media', path: 'u1/a_thumb.jpg' },
+    { bucket: 'avatars', path: 'u1/av400-b.jpg' },
+    { bucket: 'avatars', path: 'u1/av400-b_thumb.jpg' },
+    { bucket: 'chat-media', path: 'u1/voice.m4a' },
+    { bucket: 'chat-media', path: 'u1/c_thumb.jpg' },
+  ]);
 });
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);

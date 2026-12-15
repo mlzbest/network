@@ -940,7 +940,7 @@ export default function BatchProbePanel({ initialText = '', onDeepDiagnose, with
         let toUpload = picked[0];
         let thumbUpload: typeof picked[0] | null = null;
         try {
-          // 与聊天页发图同链路：同批产 1280 原图 + 160 小图双传
+          // 与聊天页发图同链路：同批产 1280 原图 + 320 小图双传
           const compressed = await compressImageFilesWithThumbsBatch(picked, { maxSide: 1280, quality: 0.82 });
           if (runIdRef.current !== myRun) return;
           if (compressed[0]) {

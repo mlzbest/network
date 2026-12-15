@@ -1063,6 +1063,46 @@ section('2.1.0 数据导出 + 账号注销（匿名化）');
   });
   await db(dave.token, { op: 'insert', table: 'login_events', values: { user_id: dave.id } });
 
+  // 注销删媒体须连 _thumb.jpg 小图一并删（头像 + 消息图片双传约定）：
+  // 构造原图+小图、无小图原图、语音+同名小图诱饵，注销后逐一回读断言。
+  const upMedia = async (bucket, name) => {
+    const r = await api('POST', '/api/storage/upload', {
+      token: dave.token,
+      body: {
+        bucket, path: `${dave.id}/${name}`,
+        contentBase64: Buffer.from(`media-${name}`).toString('base64'),
+      },
+    });
+    return r.body?.data?.publicUrl;
+  };
+  const imgUrl = await upMedia('chat-media', `img-${RUN}.jpg`);
+  const imgThumbUrl = await upMedia('chat-media', `img-${RUN}_thumb.jpg`);
+  const loneUrl = await upMedia('chat-media', `lone-${RUN}.png`); // 无小图，注销不应报错
+  const voiceUrl = await upMedia('chat-media', `voice-${RUN}.m4a`);
+  const voiceDecoyUrl = await upMedia('chat-media', `voice-${RUN}_thumb.jpg`); // 非图片不推导，须保留
+  const avatarUrl = await upMedia('avatars', `av400-${RUN}.jpg`);
+  const avatarThumbUrl = await upMedia('avatars', `av400-${RUN}_thumb.jpg`);
+  check('注销小图用例媒体上传齐全',
+    [imgUrl, imgThumbUrl, loneUrl, voiceUrl, voiceDecoyUrl, avatarUrl, avatarThumbUrl].every(Boolean),
+    { imgUrl, imgThumbUrl, loneUrl, voiceUrl, voiceDecoyUrl, avatarUrl, avatarThumbUrl });
+  for (const [content, media_url] of [
+    [`dave-img-${RUN}`, imgUrl], [`dave-lone-${RUN}`, loneUrl], [`dave-voice-${RUN}`, voiceUrl],
+  ]) {
+    await db(dave.token, {
+      op: 'insert', table: 'messages',
+      values: { conversation_id: daveConv, content, content_type: 'image', media_url },
+    });
+  }
+  await db(dave.token, {
+    op: 'update', table: 'profiles',
+    values: { avatar_url: avatarUrl },
+    filters: [{ t: 'eq', c: 'id', v: dave.id }],
+  });
+  const mediaStatus = async (url) => {
+    const full = url.startsWith('http') ? url : `${BASE}${url}`;
+    return (await fetch(full)).status;
+  };
+
   const exp = await api('GET', '/api/auth/export', { token: dave.token });
   check('导出 → 资料/消息/位置/步数/登录事件齐全且无哈希',
     exp.status === 200
@@ -1083,6 +1123,17 @@ section('2.1.0 数据导出 + 账号注销（匿名化）');
     token: dave.token, body: { password: 'pass1234', confirm: 'DELETE_ACCOUNT' },
   });
   check('注销 → 200 deleted', del.status === 200 && del.body?.data?.deleted === true, del.body);
+  check('注销删消息图片原图 + _thumb.jpg 小图',
+    (await mediaStatus(imgUrl)) === 404 && (await mediaStatus(imgThumbUrl)) === 404,
+    { img: await mediaStatus(imgUrl), thumb: await mediaStatus(imgThumbUrl) });
+  check('注销删头像原图 + _thumb.jpg 小图',
+    (await mediaStatus(avatarUrl)) === 404 && (await mediaStatus(avatarThumbUrl)) === 404,
+    { avatar: await mediaStatus(avatarUrl), thumb: await mediaStatus(avatarThumbUrl) });
+  check('注销删无小图原图不报错（deleted 已断言）且原图已删',
+    (await mediaStatus(loneUrl)) === 404, await mediaStatus(loneUrl));
+  check('注销删语音原图但不误删同名 _thumb.jpg（非图片不推导）',
+    (await mediaStatus(voiceUrl)) === 404 && (await mediaStatus(voiceDecoyUrl)) === 200,
+    { voice: await mediaStatus(voiceUrl), decoy: await mediaStatus(voiceDecoyUrl) });
 
   const relogin = await api('POST', '/api/auth/login', {
     body: { email: dave.username, password: 'pass1234' },

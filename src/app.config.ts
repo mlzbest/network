@@ -11,15 +11,39 @@ export default defineAppConfig({
     'pages/chat/index',
     'pages/login/index',
     'pages/profile/index',
-    // 批量诊断独立页：由 ping 页输入区「多个地址一起测？」navigateTo 进入
-    'pages/batch-diag/index',
     // 离屏 canvas 宿主页：小程序端图片压缩专用（canvasToTempFilePath 只能在页面内使用）。
     // 不在 tabBar/pages 导航里出现，仅由 lib/image-resizer 内部 Taro.navigateTo 拉起。
+    // 必须留在主包：发图链路随时拉起，分包下载延迟会拖慢发送。
     'pages/canvas-host/index',
-    // 位置轨迹地图页：隐藏命令 `check stats` 结果区「查看轨迹」navigateTo 进入。
-    // 微信 <Map> 组件不支持 h5，页面内按环境降级为点列表。
-    'pages/location-track/index',
   ],
+  // 分包（2.4.0）：低频工具页移出主包，冷启动少下载约 81K。
+  // root 取页面自身目录、pages 只写 index，分包后完整路径仍是
+  // pages/batch-diag/index / pages/location-track/index，全仓 navigateTo
+  // 路由字符串零改动；两页均非 tabBar 页，符合分包约束。
+  subPackages: [
+    {
+      // 批量诊断独立页：由 ping 页输入区「多个地址一起测？」navigateTo 进入
+      root: 'pages/batch-diag',
+      name: 'batch-diag',
+      pages: ['index'],
+    },
+    {
+      // 位置轨迹地图页：隐藏命令 `check stats` 结果区「查看轨迹」navigateTo 进入。
+      // 微信 <Map> 组件不支持 h5，页面内按环境降级为点列表。
+      root: 'pages/location-track',
+      name: 'location-track',
+      pages: ['index'],
+    },
+  ],
+  // 预加载：ping 是批量诊断的唯一入口页，进入 ping 后空闲预下载其分包，
+  // 点「多个地址一起测？」时零等待；location-track 入口藏在聊天命令里、
+  // 频率极低，不预加载（省流量，首次进入多一次分包下载）。
+  preloadRule: {
+    'pages/ping/index': {
+      network: 'all',
+      packages: ['batch-diag'],
+    },
+  },
   window: {
     backgroundTextStyle: '@bgTxtStyle',
     backgroundColor: '@bgColor',

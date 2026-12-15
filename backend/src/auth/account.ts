@@ -6,6 +6,7 @@ import { verifyPassword } from './password.js';
 import { bumpTokenVersion, revokeToken } from './token-version.js';
 import { isRateLimitedDb, recordAttemptDb, clearAttemptsDb } from './rate-limit-db.js';
 import { removeObject } from '../storage/index.js';
+import { withThumbCompanions } from '../storage/thumb-path.js';
 
 /**
  * 账号注销 + 数据导出（2.1.0 产品级合规）。
@@ -21,7 +22,10 @@ import { removeObject } from '../storage/index.js';
  *    本人软删/隐藏标记全删；改邮箱验证码删除。
  *  - 本人发出消息的 media_url 清空并尽力删除对应存储对象（引用先收集、
  *    对象删除失败只记日志，引用照清——残留对象无引用不可达，待存储侧
- *    按 uid 前缀批量清理）；消息文本保留在对方会话记录里（匿名化发送者）。
+ *    按 uid 前缀批量清理）；图片原图按 `_thumb.jpg` 约定一并删双传
+ *    小图（头像与消息图片同口径，见 storage/thumb-path.ts），小图
+ *    不存在/删除失败同样不阻塞注销；消息文本保留在对方会话记录里
+ *    （匿名化发送者）。
  *  - 全部 token 失效：bump token 版本 + 吊销当前 jti；密码/openid 已清，
  *    旧账号无法再登录，用户名/邮箱释放可重新注册（新 id，与旧历史无关）。
  *  - 顺序：先删附属数据、最后匿名化 profiles——中途失败时账号仍可登录
@@ -162,14 +166,19 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
     await clearAttemptsDb(limitKey);
     const uid = user.uid;
 
-    // 1) 收集本人媒体引用（头像 + 本人发出消息），尽力删存储对象
+    // 1) 收集本人媒体引用（头像 + 本人发出消息），尽力删存储对象。
+    //    图片原图展开约定小图（_thumb.jpg）一并删，防小图成孤儿；
+    //    小图同桶同目录，uid 前缀过滤对展开结果同样成立；去重后逐个
+    //    删，任一失败只记日志不阻塞（与原图容错口径一致）。
     const media = await query<{ media_url: string | null }>(
       'SELECT media_url FROM messages WHERE sender_id = ? AND media_url IS NOT NULL LIMIT 500',
       [uid],
     );
-    const refs = [rows[0].avatar_url, ...media.rows.map((r) => r.media_url)]
-      .map(parseStorageRef)
-      .filter((r): r is { bucket: string; path: string } => !!r && r.path.startsWith(`${uid}/`));
+    const refs = withThumbCompanions(
+      [rows[0].avatar_url, ...media.rows.map((r) => r.media_url)]
+        .map(parseStorageRef)
+        .filter((r): r is { bucket: string; path: string } => !!r && r.path.startsWith(`${uid}/`)),
+    );
     for (const ref of refs) {
       const { error } = await removeObject(ref.bucket, ref.path).catch((e: any) => ({ error: e }));
       if (error) console.warn('[account] 注销删媒体对象失败（引用仍会清）:', ref.bucket, error?.message ?? String(error));

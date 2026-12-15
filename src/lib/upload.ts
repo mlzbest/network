@@ -387,8 +387,8 @@ function finalizeCompressedMp(
 }
 
 
-/** 一张图同批产出的「原图（压缩版）+ 160px 小图」；thumb 为 null 表示
- *  本张没有小图（legacy/原图已 ≤160px/canvas 失败），消费侧降级原图。 */
+/** 一张图同批产出的「原图（压缩版）+ 320px 小图」；thumb 为 null 表示
+ *  本张没有小图（legacy/原图已 ≤320px/canvas 失败），消费侧降级原图。 */
 export interface ImageWithThumb {
   main: MiniProgramFileInput | File
   thumb: (MiniProgramFileInput | File) | null
@@ -405,7 +405,7 @@ export interface ImageWithThumb {
  *
  * legacy 冻结：不双传（Supabase transform 服务端缩放可用），
  * 直接委托 compressImageFilesBatch，行为与历史完全一致。
- * 原图最长边已 ≤160px 时 resizer 原样返回源文件，此时不产小图
+ * 原图最长边已 ≤320px 时 resizer 原样返回源文件，此时不产小图
  * （原图本身就是小图，且避免把 png 字节冒充 `_thumb.jpg` 上传）。
  */
 export async function compressImageFilesWithThumbsBatch(
@@ -446,7 +446,7 @@ export async function compressImageFilesWithThumbsBatch(
 
   // 小程序：原图任务沿用 compressImageFilesBatch 的体积预筛
   // （字节远小于目标边长平方的原样用）；小图任务恒排入，
-  // resizer 内部按真实尺寸预筛（≤160px 原样返回 → 判为无小图）。
+  // resizer 内部按真实尺寸预筛（≤320px 原样返回 → 判为无小图）。
   const sizes: number[] = new Array(files.length)
   const tasks: { index: number; kind: 'main' | 'thumb'; src: string; maxSide: number; quality: number }[] = []
   const pendingParts: { main?: MiniProgramFileInput | File; thumb?: (MiniProgramFileInput | File) | null; mainDone: boolean; thumbDone: boolean }[] =
@@ -484,7 +484,7 @@ export async function compressImageFilesWithThumbsBatch(
           pendingParts[t.index].main = finalizeCompressedMp(original, sizes[t.index], r, t.index)
           pendingParts[t.index].mainDone = true
         } else {
-          // 小图 best-effort：失败/原图已 ≤160px（原样返回源路径）→ 无小图
+          // 小图 best-effort：失败/原图已 ≤320px（原样返回源路径）→ 无小图
           pendingParts[t.index].thumb =
             r.ok && r.tempFilePath && r.tempFilePath !== original.tempFilePath
               ? { ...original, tempFilePath: r.tempFilePath, size: 0, type: 'image/jpeg', name: generateFileName('jpg') }
@@ -600,7 +600,7 @@ export async function compressAndUploadAvatar(
   const before = isMp
     ? ((file as MiniProgramFileInput).size || (await statMpSize((file as MiniProgramFileInput).tempFilePath)))
     : (file as File).size;
-  // 同批产 400 主图 + 160 小图（selfhost 双传，legacy 仅主图）；
+  // 同批产 400 主图 + 320 小图（selfhost 双传，legacy 仅主图）；
   // 主图体积校验口径不变：压不动仍拒绝上传，小图失败不影响头像本身。
   const [{ main: compressed, thumb }] = await compressImageFilesWithThumbsBatch([file], {
     maxSide: 400,

@@ -69,8 +69,6 @@ import OfflineBar from '@/components/offline-bar';
 import { resolveMediaUrl } from '@/lib/signed-media';
 import {
   PAGE_ROUTE,
-  TYPING_THROTTLE_MS,
-  TYPING_IDLE_MS,
   MAX_CHAT_IMAGES,
   TEXTAREA_LINE_H,
   TEXTAREA_MAX_H,
@@ -88,6 +86,7 @@ import { useVoicePlayer } from './hooks/use-voice-player';
 import { useVoiceRecorder } from './hooks/use-voice-recorder';
 import { useMessageSelection } from './hooks/use-message-selection';
 import { useExitTripleClick } from './hooks/use-exit-triple-click';
+import { useTyping } from './hooks/use-typing';
 import SelectModeToolbar from './components/select-mode-toolbar';
 
 // ===== where 指令（暗号）=====
@@ -233,11 +232,6 @@ export default function ChatPage() {
   // 「在线/离线」是时间驱动的（心跳超时即离线），光靠资料更新不够——
   // 每 30 秒 tick 一次，让顶栏绿点与文案在无人改库时也能自动收敛（与会话列表同款机制）。
   const [onlineTick, setOnlineTick] = useState(0);
-  // ===== 功能⑥「正在输入…」瞬时信号（不落库，仅 Realtime broadcast）=====
-  // 对方是否在输入：由 typing 事件置 true，静默超时/收到消息/离开页面时置 false。
-  const [peerTyping, setPeerTyping] = useState(false);
-  // 静默到期计时器：超过 TYPING_IDLE_MS 没再收到信号就自动消失
-  const typingIdleTimerRef = useRef<any>(null);
   // 已读标记防抖句柄：Realtime 连续收到多条消息时只发一次 markAsRead 请求
   const markAsReadTimerRef = useRef<any>(null);
   // UPDATE 回执批量合并队列：150ms 窗口内的多条回执一次性 setState（模块外无引用需求，页面级即可）
@@ -252,11 +246,9 @@ export default function ChatPage() {
   const [whereWaitStatus, setWhereWaitStatus] = useState<WhereWaitStatus>('idle');
   /** where 等待超时计时器：收到 ack 或离开页面时必须清掉，否则会对已卸载组件 setState */
   const whereWaitTimerRef = useRef<any>(null);
-  // 本端发送节流：首次立即发、之后每 TYPING_THROTTLE_MS 最多一条，避免逐字符打广播
-  const lastTypingSentAtRef = useRef(0);
-  // channel 引用：broadcast 需要在订阅后的同一 channel 上 emit
+  // channel 引用：typing broadcast 需要在订阅后的同一 channel 上 emit（channel 本体属 Realtime effect）
   const chatChannelRef = useRef<any>(null);
-  // peerId 引用：typing 回调里判断事件来源是不是本会话对方（闭包内 peerId 可能滞后）
+  // peerId 引用：typing/profiles 回调里判断事件来源是不是本会话对方（闭包内 peerId 可能滞后）
   const peerIdRef = useRef<string | null>(null);
   // 全局资料 store：页面不再私有维护 participantMap，所有头像/昵称统一从 byId 派生。
   // byId 在 store 创建时已同步读本地缓存 → 冷启动第一帧内存里就有资料，无需等 auth。
@@ -264,6 +256,10 @@ export default function ChatPage() {
   const ensureProfiles = useProfilesStore((s) => s.ensure);
   // 功能⑤：profiles Realtime 事件到达即回源拉对方资料，让顶栏在线状态即时重算
   const refreshProfiles = useProfilesStore((s) => s.refresh);
+  // 功能⑥「正在输入…」瞬时信号（不落库，仅 Realtime broadcast；状态/节流/超时清理见 hooks/use-typing）
+  const { peerTyping, clearPeerTyping, registerTypingBroadcast, sendTypingSignal, notifyPeerTyping } = useTyping({
+    userId: user?.id, profileById, chatChannelRef, peerIdRef, realtimeConnectedRef, genRef,
+  });
   // 「对方在我离开聊天区期间登录了几次 + 最后登录详细时间」——按需查询，不进全局 store。
   const [peerLoginStats, setPeerLoginStats] = useState<PeerLoginStats | null>(null);
   // 统计窗口：上次退回 ping 页 → 本次暗号进入聊天页，供「登录明细」弹层标注区间
@@ -659,11 +655,7 @@ export default function ChatPage() {
     reportPresence('away');
     // 功能⑥：离开页面立刻撤掉「正在输入…」——对方看不到我的输入态了，
     // 留着假指示比没有更糟。
-    if (typingIdleTimerRef.current) {
-      clearTimeout(typingIdleTimerRef.current);
-      typingIdleTimerRef.current = null;
-    }
-    setPeerTyping(false);
+    clearPeerTyping();
     // where 等待状态：离开页面即清除。它是「本次会话内的即时反馈」，跨页面保留没有意义；
     // 且不清计时器的话，超时回调会在页面已隐藏时触发 setState。
     clearWhereWait();
@@ -682,39 +674,9 @@ export default function ChatPage() {
 
     // 必须在 subscribe() 之前注册所有 on() 回调
 
-    // 功能⑥：接收对方的「正在输入」瞬时广播（不落库，仅 broadcast）。
-    // ⚠️ 用标准 'broadcast' 事件而非自定义事件名：supabase-wechat-js 的 RealtimeChannel
-    //    对未知 type 的 on() 注册行为不可验证，走官方文档明确支持的通道最稳妥。
-    //    payload 自带 { name, data, ref }，按 name 过滤即可。
-    channel.on('broadcast', { event: 'typing' }, (payload: any) => {
-      const data = payload?.data as { from?: string; kind?: string } | undefined;
-      const from = data?.from;
-      if (!from || from === user.id) return; // 只关心对方，忽略自己/异常来源
-      if (from !== peerIdRef.current) return; // 非本会话对方，忽略
-      const cur = useProfilesStore.getState().byId[from];
-      if (cur?.hide_presence) {
-        logDbg('[chat] 🙈 对方已隐藏在场状态，忽略其 typing 广播');
-        return;
-      }
-      // 对方消息已发出 → 立刻撤指示（stop 不受任何门控，优先判定）
-      if (data?.kind === 'stop') {
-        if (typingIdleTimerRef.current) {
-          clearTimeout(typingIdleTimerRef.current);
-          typingIdleTimerRef.current = null;
-        }
-        setPeerTyping(false);
-        return;
-      }
-      logDbg('[chat] ✍️ 收到对方 typing 信号');
-      setPeerTyping(true);
-      bumpGuard(genRef.current);
-      // 重置静默计时：超过窗口没有新信号就自动消失
-      if (typingIdleTimerRef.current) clearTimeout(typingIdleTimerRef.current);
-      typingIdleTimerRef.current = setTimeout(() => {
-        setPeerTyping(false);
-        typingIdleTimerRef.current = null;
-      }, TYPING_IDLE_MS);
-    });
+    // 功能⑥：接收对方的「正在输入」瞬时广播（注册逻辑见 hooks/use-typing，
+    // 仍在此处、subscribe() 之前注册，与原内联顺序一致）。
+    registerTypingBroadcast(channel);
 
     // 监听新消息(INSERT)
     channel.on(
@@ -740,11 +702,7 @@ export default function ChatPage() {
             void markAsRead(conversationId);
           }, 500);
           // 功能⑥：消息发出即代表输入结束，立刻撤掉「正在输入…」并取消静默计时
-          if (typingIdleTimerRef.current) {
-            clearTimeout(typingIdleTimerRef.current);
-            typingIdleTimerRef.current = null;
-          }
-          setPeerTyping(false);
+          clearPeerTyping();
           // where 指令：对方发来纯文本 where → 自动把当前位置发回去（内部自带去重与防重入）
           if (isWhereCommand(newMsg)) {
             void handleWhereCommand(newMsg);
@@ -841,11 +799,7 @@ export default function ChatPage() {
       chatChannelRef.current = null;
       reset();
       // 功能⑥：离开页面清掉 typing 状态与静默计时，避免下次进页残留假指示
-      if (typingIdleTimerRef.current) {
-        clearTimeout(typingIdleTimerRef.current);
-        typingIdleTimerRef.current = null;
-      }
-      setPeerTyping(false);
+      clearPeerTyping();
       // where 等待状态同理：清状态 + 清计时器，避免下次进页残留「等待对方回应…」
       clearWhereWait();
       // 清理轮询
@@ -855,36 +809,6 @@ export default function ChatPage() {
       }
     };
   }, [conversationId, user]);
-
-  // ===== 功能⑥：本端 typing 广播（不落库的瞬时信号）=====
-  /**
-   * kind='start' 受节流与「本人隐藏在场状态」门控；kind='stop' 必须无视两者——
-   * 消息已发出却漏撤指示会让对方长时间挂着假的红点/文案。
-   */
-  const sendTypingSignal = (kind: 'start' | 'stop') => {
-    const ch = chatChannelRef.current;
-    const uid = user?.id;
-    if (!ch || !uid || !realtimeConnectedRef.current) return; // 通道不可用时静默跳过
-    const now = Date.now();
-    if (kind === 'start') {
-      if (profileById[uid]?.hide_presence) return;
-      if (now - lastTypingSentAtRef.current < TYPING_THROTTLE_MS) return;
-      lastTypingSentAtRef.current = now;
-    } else {
-      lastTypingSentAtRef.current = 0; // 发送后重置节流窗口，下一条消息可立即再报
-    }
-    try {
-      void ch.send({
-        type: 'broadcast',
-        event: 'typing',
-        payload: { from: uid, kind, at: now },
-      });
-    } catch (e) {
-      logWarn('[chat] typing 广播发送失败(不影响使用):', e);
-    }
-  };
-
-  const notifyPeerTyping = () => sendTypingSignal('start');
 
   // 轮询函数:定期检查新消息和已读状态(Realtime降级方案)
   // 优化：单次 /api/poll 请求同时返回新消息+状态变更，自适应间隔（活跃时快、空闲时慢）
@@ -1542,7 +1466,7 @@ export default function ChatPage() {
           }
           if (tempId) setImageProgress(tempId, { percent: 10, stage: 'uploading' });
           try {
-            // 原图上传 + 160 小图 best-effort 双传（selfhost 约定路径，
+            // 原图上传 + 320 小图 best-effort 双传（selfhost 约定路径，
             // 小图失败/超时不阻塞发消息，消费侧降级原图；legacy 无小图）
             const result = await uploadImageWithThumb(file, thumb, { bucket: 'chat-media' });
             if (!result.success) throw new Error(result.error || '上传失败');
@@ -1569,7 +1493,7 @@ export default function ChatPage() {
         return p;
       };
 
-      // 同批 canvas 产 1280 原图 + 160 小图（一次宿主页导航交错排任务）
+      // 同批 canvas 产 1280 原图 + 320 小图（一次宿主页导航交错排任务）
       await compressImageFilesWithThumbsBatch(
         files,
         { maxSide: 1280, quality: 0.8 },

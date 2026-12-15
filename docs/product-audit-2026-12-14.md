@@ -162,3 +162,40 @@
   location-track 分包约省 81K 主包下载，路由字符串牵动面大，单独一轮。
 - 真机待验：表情面板/上传条贴合（安全区）、缩略图图泡清晰度与旧图
   降级、login busy、chats 长昵称截断与置顶收敛、断网 pill 位置。
+
+## 八、第四轮（2.4.0，2026-12-15）完成情况
+
+- **分包落地**：batch-diag + location-track 移入 subPackages（root 取页面
+  自身目录，完整路径不变，路由字符串零改动）；ping 页 preloadRule 预加载
+  batch-diag，location-track 低频不预加载；canvas-host 留主包（发图链路）。
+  产物实测：总 1019KB，主包 937KB，分包 batch-diag 67KB +
+  location-track 15KB = 82KB 移出主包（与预估 81K 吻合）；dist/app.json
+  subPackages/preloadRule 结构正确，两分包页 js/wxml/json 齐全。
+- **注销删小图**：后端 `backend/src/storage/thumb-path.ts` 镜像推导，
+  注销清理展开原图+`_thumb.jpg` 小图（仅图片扩展名推导，语音同名诱饵
+  不误删），失败不阻塞注销；unit 76、smoke 161、e2e 44 全绿，后端已部署。
+  预存限制：注销引用解析只认 `/api/storage/public/` 形态，R2 公开直链
+  域名存入的 media_url 原图本就不在清理内，未扩大解析面。
+- **chat 三角拆分第一步 typing**：抽 `hooks/use-typing.ts`（108 行），
+  index.tsx 3416→3340 行，节流/超时/门控/清理四处逐项等价；发现
+  Realtime effect 缺 AGENTS.md 约定的 `!bootstrapped` 门控，纯搬移原则
+  未顺手改，留 realtime 抽取轮评估。下一步顺序 polling→where→realtime。
+- **安全档 minor 依赖**：tailwindcss/@tailwindcss/postcss 4.1.18→4.3.5、
+  @supabase/supabase-js 2.98→2.120.0（lockfile 临时目录法更新，
+  weapp-tailwindcss patch 自动重绑 4.3.5）；构建绿、app.wxss 产物正常。
+  跳过：dotenv 17→18、concurrently 9→10（major，无收益）、typescript 7
+  （Taro peer 锁）、eslint 10（仍阻塞，等拍板）。
+- **缩略图规格**：图泡显示宽 160px、高清屏 2x 需 320px，THUMB_MAX_SIDE
+  160→320，中位约 2.9KB→~9KB，仍为原图约 14%，清晰度优先、流量收益
+  保留大部分；旧 160 小图同路径继续可用。
+- **Taro 4.3 整栈升级评估（只评估）**：上游已到 4.3.3（2026-11），
+  4.3.0 含 Webpack5 独立分包编译、API Tree Shaking、pxTransform 优化等；
+  本项目用 vite-runner（非 webpack5），分包收益已自取。breaking 面：
+  全 @tarojs/* 12 包同版锁定需整栈同升，eslint-config-taro/babel-preset-taro
+  随版，react 18 仍为基线（react 19 未解锁预期）；已知坑：4.3.2 webpack5
+  runner 的 schema-utils peer 冲突（vite 路线不涉及）。预计工作量：升版+
+  全量构建/validate/真机回归约 0.5–1 天，收益主要是上游修复与 Tree
+  Shaking 包体积，当前 4.2.0 无已知阻塞 bug，建议等 4.3.x 再稳一版或
+  出现必需修复时单独一轮做，不与功能混杂。
+- 真机待验：分包首次进入 batch-diag/location-track、ping 预加载后进入
+  零等待感、320 小图清晰度、typing 指示（legacy）。
