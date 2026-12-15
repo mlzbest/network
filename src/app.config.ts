@@ -36,11 +36,14 @@ export default defineAppConfig({
     },
   ],
   // 预加载：ping 是批量诊断的唯一入口页，进入 ping 后空闲预下载其分包，
-  // 点「多个地址一起测？」时零等待；location-track 入口藏在聊天命令里、
+  // 点「批量诊断」时零等待；location-track 入口藏在聊天命令里、
   // 频率极低，不预加载（省流量，首次进入多一次分包下载）。
+  // ⚠️ network 必须 'wifi' 不能 'all'：ping 是入口页（pages[0]），
+  // 'all' 等于每次冷启动都在移动数据下预下载 67KB 低频分包，
+  // 把分包省下的主包下载量基本抵消；Wi-Fi 下预载零等待、流量下首次进入多一次下载。
   preloadRule: {
     'pages/ping/index': {
-      network: 'all',
+      network: 'wifi',
       packages: ['batch-diag'],
     },
   },

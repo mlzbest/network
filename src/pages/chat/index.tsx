@@ -4,8 +4,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useMessagesStore, msgCacheKeyOf } from '@/store/messages-store';
 import { useAuthStore } from '@/store/auth-store';
 import { useChatsStore } from '@/store/chats-store';
-import { supabase, supabaseUrl, isSelfhost } from '@/supabase/client';
-import { getSelfhostToken } from '@/supabase/selfhost-client';
+import { supabase } from '@/supabase/client';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { useKeyboardOffset } from '@/lib/hooks/use-keyboard-offset';
 import { selectMediaFiles, selectMessageFile, compressImageFilesWithThumbsBatch, uploadImageWithThumb, isPrivacyNotDeclaredError } from '@/lib/upload';
@@ -87,6 +86,7 @@ import { useVoiceRecorder } from './hooks/use-voice-recorder';
 import { useMessageSelection } from './hooks/use-message-selection';
 import { useExitTripleClick } from './hooks/use-exit-triple-click';
 import { useTyping } from './hooks/use-typing';
+import { usePolling } from './hooks/use-polling';
 import SelectModeToolbar from './components/select-mode-toolbar';
 
 // ===== where 指令（暗号）=====
@@ -171,10 +171,8 @@ export default function ChatPage() {
   // 组件内只持有本实例代次号（旧实例补跑一律静默忽略，防误踢新页面）。
   const genRef = useRef(0);
   const keyboardOffset = useKeyboardOffset();
-  const pollingTimerRef = useRef<any>(null); // 轮询计时器(Realtime降级方案)
   const realtimeConnectedRef = useRef(false); // Realtime连接状态
-  const lastPeerMsgAtRef = useRef(0);
-  const statusCursorRef = useRef(''); // 回执轮询游标（服务端时刻），限界 statusChanges 流量 // 最近一条对方消息的服务端时间戳(ms),用于计算推送延迟
+  const lastPeerMsgAtRef = useRef(0); // 最近一条对方消息的服务端时间戳(ms),用于计算推送延迟与轮询游标
   const timerIdCounter = useRef<number>(0); // 计时器ID计数器,用于验证setTimeout是否是当前有效的
   const [uploading, setUploading] = useState(false); // 图片上传状态
   // 【多图取消】代次令牌：取消时递增，压缩回调 / 上传队列 / 发送阶段各自校验，不匹配即丢弃回包。
@@ -259,6 +257,10 @@ export default function ChatPage() {
   // 功能⑥「正在输入…」瞬时信号（不落库，仅 Realtime broadcast；状态/节流/超时清理见 hooks/use-typing）
   const { peerTyping, clearPeerTyping, registerTypingBroadcast, sendTypingSignal, notifyPeerTyping } = useTyping({
     userId: user?.id, profileById, chatChannelRef, peerIdRef, realtimeConnectedRef, genRef,
+  });
+  // Realtime 降级轮询（退避/status cursor/合并逻辑见 hooks/use-polling；启停仍由下方 Realtime effect 编排）
+  const { startPolling, stopPolling, whereHandlersRef } = usePolling({
+    conversationId, userId: user?.id, lastPeerMsgAtRef, receiveMessage, markAsRead,
   });
   // 「对方在我离开聊天区期间登录了几次 + 最后登录详细时间」——按需查询，不进全局 store。
   const [peerLoginStats, setPeerLoginStats] = useState<PeerLoginStats | null>(null);
@@ -665,8 +667,15 @@ export default function ChatPage() {
   });
 
   // Realtime 订阅对方发来的新消息和已读状态更新
+  // 门控 !bootstrapped（AGENTS 约定）：冷启动过渡 user 无 access token，此时建订阅会被
+  // RLS 当匿名挡掉——legacy 下 channel 仍可能报 SUBSCRIBED 并停掉轮询降级，事件却一条
+  // 都收不到，过渡期越长静默丢消息越久；selfhost 下 channel 是占位实现（恒 TIMED_OUT
+  // 转轮询），门控只是把轮询启动推迟到登录态真值到达，与 app.tsx 全局订阅、chats 页
+  // isAuthReady 门控同口径。bootstrapped 进依赖数组：真值到达必重建带 token 的订阅，
+  // 不再靠「user 对象引用恰好变化」间接触发；过渡期不建订阅也省掉一次 cleanup 的
+  // reset() 误清缓存快照。
   useEffect(() => {
-    if (!conversationId || !user) return;
+    if (!conversationId || !user || bootstrapped) return;
 
     const channel = supabase
       .channel('chat:' + conversationId);
@@ -779,9 +788,7 @@ export default function ChatPage() {
         logDbg('[chat] ✅ Realtime订阅成功,可以实时接收消息');
         realtimeConnectedRef.current = true;
         // Realtime成功后,停止轮询(如果正在轮询)
-        if (pollingTimerRef.current) {
-          clearTimeout(pollingTimerRef.current);
-          pollingTimerRef.current = null;
+        if (stopPolling()) {
           logDbg('[chat] Realtime已连接,停止轮询');
         }
         // 补拉一次:订阅建立前一刻发出的消息可能错过事件,立即对齐最新列表
@@ -803,136 +810,9 @@ export default function ChatPage() {
       // where 等待状态同理：清状态 + 清计时器，避免下次进页残留「等待对方回应…」
       clearWhereWait();
       // 清理轮询
-      if (pollingTimerRef.current) {
-        clearTimeout(pollingTimerRef.current);
-        pollingTimerRef.current = null;
-      }
+      stopPolling();
     };
-  }, [conversationId, user]);
-
-  // 轮询函数:定期检查新消息和已读状态(Realtime降级方案)
-  // 优化：单次 /api/poll 请求同时返回新消息+状态变更，自适应间隔（活跃时快、空闲时慢）
-  const startPolling = () => {
-    if (pollingTimerRef.current) {
-      clearTimeout(pollingTimerRef.current);
-    }
-    let tickCount = 0;
-    let currentInterval = 800; // 初始 800ms，快速catch-up
-    logDbg('[chat] 🔄 启动轮询模式,自适应间隔(800ms→5s 空闲退避)');
-    const doPoll = async () => {
-      if (!conversationId || !user) return;
-      try {
-        const user_id = useAuthStore.getState().user?.id;
-        if (!user_id) return;
-
-        const currentMessages = useMessagesStore.getState().messages;
-        const lastKnownAt = currentMessages.length > 0
-          ? new Date(currentMessages[currentMessages.length - 1].created_at).getTime()
-          : 0;
-        const cursor = Math.max(lastKnownAt, lastPeerMsgAtRef.current);
-
-        // selfhost：单次 /api/poll 同时拿新消息+状态变更（须带 Bearer，此前漏带恒 401）；
-        // legacy：/api/poll 不存在（此前恒 404），改走 PostgREST 增量查询两路并行。
-        // status 游标限界回执流量，服务端 serverTime 为下一轮游标。
-        let peerNew: any[] = [];
-        let statusChanges: any[] = [];
-        if (isSelfhost) {
-          const res = await Taro.request({
-            url: `${supabaseUrl}/api/poll`,
-            method: 'POST',
-            header: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${getSelfhostToken()}`,
-            },
-            data: {
-              conversation_id: conversationId,
-              since_iso: new Date(cursor - 2000).toISOString(),
-              status_since_iso: statusCursorRef.current || undefined,
-            },
-          });
-          const pollData = res.data?.data;
-          peerNew = pollData?.newMessages ?? [];
-          statusChanges = pollData?.statusChanges ?? [];
-          if (pollData?.serverTime) statusCursorRef.current = pollData.serverTime;
-        } else {
-          const sinceIso = new Date(cursor - 2000).toISOString();
-          const statusSince = statusCursorRef.current || undefined;
-          const pollStartedAt = new Date().toISOString();
-          [peerNew, statusChanges] = await Promise.all([
-            messagesApi.listPeerMessagesSince(conversationId, user_id, sinceIso),
-            messagesApi.listMyChangedMessages(conversationId, user_id, statusSince),
-          ]);
-          statusCursorRef.current = pollStartedAt;
-        }
-
-        if (peerNew.length > 0) {
-          const knownIds = new Set(useMessagesStore.getState().messages.map((m) => m.id));
-          const fresh = peerNew.filter((m) => !knownIds.has(m.id));
-          if (fresh.length > 0) {
-            const firstSentAt = new Date(fresh[0].created_at).getTime();
-            logDbg('[chat] 轮询发现对方新消息:', fresh.length, '条, 接收延迟(ms):', Date.now() - firstSentAt);
-            fresh.forEach((m) => {
-              receiveMessage(m);
-              lastPeerMsgAtRef.current = Math.max(lastPeerMsgAtRef.current, new Date(m.created_at).getTime());
-              if (isWhereCommand(m)) {
-                void handleWhereCommand(m);
-              } else if (isWhereAck(m)) {
-                void handleWhereAck(m);
-              }
-            });
-            markAsRead(conversationId);
-            currentInterval = 800; // 收到消息，重置为快速轮询
-          }
-        }
-
-        // 状态变更：送达/已读/撤回
-        if (statusChanges.length > 0) {
-          const changeMap = new Map(statusChanges.map((m) => [m.id, m]));
-          // statusChanges 含自己回执 + 对方撤回（见 backend /api/poll 与
-          // listMyChangedMessages），合并时双方消息都认——只认自己会让
-          // 对方撤回在 selfhost 轮询下永远不同步（旧缺陷）。
-          let hasStatusChange = false;
-          latestLoop: for (const cm of useMessagesStore.getState().messages) {
-            const remote = changeMap.get(cm.id);
-            if (remote && (remote.delivered_at !== cm.delivered_at || remote.read_at !== cm.read_at || remote.revoked_at !== cm.revoked_at)) {
-              hasStatusChange = true;
-              break latestLoop;
-            }
-          }
-          if (hasStatusChange) {
-            logDbg('[chat] 轮询检测到送达/已读/撤回状态变化');
-            useMessagesStore.setState({
-              messages: useMessagesStore.getState().messages.map((m) => {
-                const remote = changeMap.get(m.id);
-                return remote ? { ...m, delivered_at: remote.delivered_at, read_at: remote.read_at, revoked_at: remote.revoked_at } : m;
-              }),
-            });
-          }
-        }
-
-        // 自适应退避：有变化保持 800ms；连续无变化逐级放宽 1.5s→3s→5s，
-        // 空闲请求量从约 40 次/分钟降到约 12 次/分钟，收到消息立即回快速档。
-        tickCount++;
-        if (peerNew.length === 0 && statusChanges.length === 0) {
-          if (tickCount >= 20) currentInterval = 5000;
-          else if (tickCount >= 10) currentInterval = 3000;
-          else if (tickCount >= 5) currentInterval = 1500;
-        } else {
-          tickCount = 0;
-          currentInterval = 800;
-        }
-      } catch (e) {
-        logErr('[chat] 轮询失败:', e);
-      }
-    };
-    // 自适应间隔轮询
-    const scheduleNext = () => {
-      doPoll().finally(() => {
-        pollingTimerRef.current = setTimeout(scheduleNext, currentInterval) as any;
-      });
-    };
-    scheduleNext();
-  };
+  }, [conversationId, user, bootstrapped]);
 
   // ===== 贴底判定(瀑布式跟随的开关) =====
   // atBottomRef:用户当前是否停留在列表底部附近。true=自动跟随滚底;false=正在上滑翻阅历史,暂停跟随。
@@ -1831,6 +1711,10 @@ export default function ChatPage() {
       logWarn('[chat] ⚠️ 隐藏 where 失败（静默，不影响主流程）:', (e as Error)?.message || e);
     }
   };
+
+  // where 处理器登记给轮询 hook（定义在本页后段，hook 在前段调用，只能经 ref 注入；
+  // 每帧赋值同 peerIdRef 先例，startPolling 时快照，见 hooks/use-polling）
+  whereHandlersRef.current = { handleWhereCommand, handleWhereAck };
 
   /**
    * 进页自愈：把「对方发来的 where」中**尚未被我隐藏**的那些补写隐藏行。

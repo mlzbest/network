@@ -1,6 +1,6 @@
 import { View, Text, ScrollView } from '@tarojs/components';
 import Taro from '@tarojs/taro';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import DiagnoseCard from '@/components/diagnose-card';
 import MultiProbePanel from '@/components/multi-probe-panel';
 import {
@@ -50,17 +50,18 @@ export default function FullDiagPanel({ target, onClose }: Props) {
   const runIdRef = useRef(0);
   const hostRef = useRef('');
 
-  const setItemPending = (key: ServerItemKey, on: boolean) => {
+  // 稳定回调链：DiagnoseCard 已 memo，onRetry 引用恒定才跳得过重绘（与 ping 页同款）
+  const setItemPending = useCallback((key: ServerItemKey, on: boolean) => {
     setPendingItems((prev) => {
       const next = new Set(prev);
       if (on) next.add(key); else next.delete(key);
       return next;
     });
-  };
+  }, []);
 
-  const putResult = (key: ServerItemKey, r: DiagnoseResult) => {
+  const putResult = useCallback((key: ServerItemKey, r: DiagnoseResult) => {
     setResults((prev) => ({ ...prev, [key]: r }));
-  };
+  }, []);
 
   const startFullDiagnose = async (force = false) => {
     const host = normalizeTarget(target) ?? target.trim();
@@ -124,9 +125,19 @@ export default function FullDiagPanel({ target, onClose }: Props) {
     Taro.showToast({ title: '已停止本次诊断', icon: 'none' });
   };
 
-  /** 单项重试 */
-  const handleRetryItem = async (key: ServerItemKey) => {
+  // running/pending ref 镜像：稳定回调内做并发守卫，不进 useCallback 依赖
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  const pendingRef = useRef(pendingItems);
+  pendingRef.current = pendingItems;
+
+  /** 单项重试（稳定回调，key 由 DiagnoseCard 回传） */
+  const handleRetryItem = useCallback(async (key: ServerItemKey) => {
     if (!hostRef.current) return;
+    if (runningRef.current || pendingRef.current.has(key)) {
+      Taro.showToast({ title: '诊断进行中，请等待完成', icon: 'none' });
+      return;
+    }
     const meta = DIAGNOSE_ITEMS.find((i) => i.key === key);
     if (!meta) return;
     if (key === 'arp') {
@@ -144,7 +155,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
     const r = await runServerItem(hostRef.current, key, true);
     putResult(key, r);
     setItemPending(key, false);
-  };
+  }, [putResult, setItemPending]);
 
   const conclusion: Conclusion | null = started ? deriveConclusion(results) : null;
   const doneCount = DIAGNOSE_ITEMS.length - pendingItems.size;
@@ -243,7 +254,7 @@ export default function FullDiagPanel({ target, onClose }: Props) {
                     meta={meta}
                     result={results[meta.key]}
                     loading={pendingItems.has(meta.key)}
-                    onRetry={() => void handleRetryItem(meta.key)}
+                    onRetry={handleRetryItem}
                   />
                   {meta.key === 'multiprobe' && results[meta.key] && !pendingItems.has(meta.key) && (
                     <MultiProbePanel result={results[meta.key] as DiagnoseResult} />

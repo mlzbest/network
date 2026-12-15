@@ -4,7 +4,7 @@ import { useAuthStore } from '@/store/auth-store';
 import { getAccountEmail } from '@/api/auth';
 import { exportMyData, deleteMyAccount } from '@/api/account';
 import { redirectToLogin } from '@/lib/redirect-to-login';
-import { useRef, useEffect, useState, useCallback } from 'react';
+import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import * as profilesApi from '@/api/profiles';
 import { useProfilesStore } from '@/store/profiles-store';
 import { getWindowInfo } from '@/lib/system-info';
@@ -96,6 +96,9 @@ export default function ProfilePage() {
   const [nickInput, setNickInput] = useState('');
   const [savingNick, setSavingNick] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  // 头像加载失败的 url（与 chats 行同款降级：回退首字占位，不留空白圆）；
+  // 存 url 而非布尔，换新头像后旧失败标记自动失效
+  const [avatarFailedUrl, setAvatarFailedUrl] = useState('');
   // 微信一键登录建号：用户名 wx_ 前缀或占位邮箱 @wx.local；此类账号初始无密码
   const isWechatAccount =
     (myProfile?.username || '').startsWith('wx_') || (user?.email || '').endsWith('@wx.local');
@@ -193,7 +196,7 @@ export default function ProfilePage() {
   const statusBarHeight = getWindowInfo().statusBarHeight ?? 20;
   logDbg('[profile] custom 导航栏生效，状态栏高度:', statusBarHeight);
 
-  // 「关于」版本号延迟到早退分支（加载中 / 未登录 return）之后再解析，见下方 version。
+  // 「关于」版本号在早退分支前 memo 解析（见下方 version/changelogEntries）。
 
   /** 所有「离开 profile 页」出口的统一收口：只有最新代次实例才允许发起跳转 */
   const exitToPing = useCallback((tag: string) => {
@@ -586,6 +589,25 @@ export default function ProfilePage() {
     }
   }, [submittingEmail, user, emailInput, emailCode, emailCodeSent, accountEmail, updateEmail]);
 
+  // 验证码重发：码过期/没收到时不必关弹层重走一遍（服务端限流兜底防刷）
+  const handleResendEmailCode = useCallback(async () => {
+    if (submittingEmail || !user) return;
+    const trimmed = emailInput.trim().toLowerCase();
+    if (!trimmed) return;
+    setSubmittingEmail(true);
+    try {
+      const result = await updateEmail(trimmed);
+      if (result.pending) {
+        setEmailCode('');
+        Taro.showToast({ title: '验证码已重新发送', icon: 'success' });
+      }
+    } catch (e) {
+      Taro.showModal({ title: '发送失败', content: (e as Error).message, confirmText: '知道了', showCancel: false });
+    } finally {
+      setSubmittingEmail(false);
+    }
+  }, [submittingEmail, user, emailInput, updateEmail]);
+
   // ---------- 清除本地数据（仅本机 Storage，不碰云端） ----------
   /** 聊天相关缓存 key 前缀白名单：按当前账号 uid 精确匹配，绝不清 chat_last_uid_v1 */
   const CHAT_CACHE_PREFIXES = ['chat_msg_cache_', 'chat_msg_deleted_', 'chat_profile_cache_', 'chat_conv_cache_', 'voice_transcript_', 'chat_recent_emojis_v1_'];
@@ -691,6 +713,15 @@ export default function ProfilePage() {
     }
   }, [submittingPwd, currentPwd, newPwd, confirmPwd, updatePassword, needSetPassword, user]);
 
+  // 版本号/更新日志只随构建与微信回包变、与页面 state 无关：memo 住，
+  // 否则弹层里每敲一个字都重跑 buildChangelogList 合并全部发布记录。
+  // 必须放在早退分支之前（hooks 顺序），故此处无条件计算。
+  const version = useMemo(() => resolveAppVersion(), []);
+  const changelogEntries = useMemo(
+    () => withCurrentVersionPlaceholder(version.raw, buildChangelogList()),
+    [version.raw],
+  );
+
   if (!loaded) {
     return (
       <View className={`min-h-screen bg-background flex flex-col items-center justify-center gap-3 ${themeClass}`}>
@@ -704,8 +735,7 @@ export default function ProfilePage() {
 
   const name = getDisplayName(user);
 
-  // 「关于」版本号：早退分支之后现取（避免未登录/加载中无意义调用）。
-  const version = resolveAppVersion();
+  // 「关于」版本号已在早退分支前 memo（见上方 version/changelogEntries）。
   // ⚠️ 更新日志的「当前版本」基准必须用**构建期常量**，不能用 version.raw。
   // 正式版里 version.raw 是微信回包的真实发布号（如 66），而 CHANGELOG 是随代码一起打包的
   // 静态数据——若本次发版忘了在 CHANGELOG 顶部追加条目，两者就会不一致：徽标会落到旧条目上，
@@ -729,7 +759,6 @@ export default function ProfilePage() {
   //    以发布记录为骨架（每个真实发布号都在列表里、带真实发布日期），按发布号**降幂**排序，
   //    有说明文案的版本挂上 title/items，没有的只显示版本号与日期。
   //    这样「关于」行的版本号、列表首条、发布日期三者天然同源，不再需要任何覆盖式校正。
-  const changelogEntries = withCurrentVersionPlaceholder(version.raw, buildChangelogList());
   logDbg(
     `[profile] 🧾 更新日志已按发布记录合并: 共 ${changelogEntries.length} 条，` +
       `首条 ${formatVersionLabel(changelogEntries[0]?.version)}（${changelogEntries[0]?.date ?? '-'}），` +
@@ -739,11 +768,15 @@ export default function ProfilePage() {
   return (
     <ErrorBoundary route="pages/profile/index">
     <PrivacyShield>
-    <View className={`min-h-screen bg-background flex flex-col items-center px-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
+    <View className={`min-h-screen bg-background flex flex-col items-center px-6 pb-6 ${themeClass}`} style={{ paddingTop: `${statusBarHeight + 16}px` }}>
       <OfflineBar />
       <View className="w-20 h-20 rounded-full bg-secondary flex items-center justify-center mb-4 overflow-hidden active:opacity-60" onClick={handleChangeAvatar}>
-        {myProfile?.avatar_url ? (
-          <SignedImage url={myProfile.avatar_url} className="w-20 h-20" />
+        {myProfile?.avatar_url && avatarFailedUrl !== myProfile.avatar_url ? (
+          <SignedImage
+            url={myProfile.avatar_url}
+            className="w-20 h-20"
+            onError={() => setAvatarFailedUrl(myProfile.avatar_url ?? '')}
+          />
         ) : (
           <Text className="text-secondary-foreground text-2xl font-bold">{getInitial(name)}</Text>
         )}
@@ -997,7 +1030,7 @@ export default function ProfilePage() {
             </View>
 
             {emailCodeSent && (
-              <View className="bg-secondary rounded-lg px-4 py-3 mb-6">
+              <View className="bg-secondary rounded-lg px-4 py-3 mb-3">
                 <Input
                   className="w-full bg-transparent text-foreground"
                   cursorSpacing={80}
@@ -1008,6 +1041,20 @@ export default function ProfilePage() {
                   placeholderClass="text-muted-foreground"
                   onInput={(e) => setEmailCode(e.detail.value)}
                 />
+              </View>
+            )}
+
+            {emailCodeSent && (
+              <View className="flex flex-row items-center justify-between mb-6">
+                <View
+                  className="py-3 pr-2 active:opacity-60"
+                  onClick={() => { setEmailCodeSent(false); setEmailCode(''); }}
+                >
+                  <Text className="text-sm text-muted-foreground">换个邮箱</Text>
+                </View>
+                <View className="py-3 pl-2 active:opacity-60" onClick={handleResendEmailCode}>
+                  <Text className="text-sm text-primary">没收到？重新发送</Text>
+                </View>
               </View>
             )}
 

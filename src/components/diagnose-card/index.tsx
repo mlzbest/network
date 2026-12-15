@@ -1,12 +1,13 @@
 import { View, Text } from '@tarojs/components';
-import { useState } from 'react';
-import type { DiagnoseResult, ItemMeta, ItemStatus } from '@/api/net-diagnose';
+import { memo, useState } from 'react';
+import type { DiagnoseResult, ItemMeta, ItemStatus, ServerItemKey } from '@/api/net-diagnose';
 
 interface Props {
   meta: ItemMeta;
   result?: DiagnoseResult;
   loading: boolean;
-  onRetry: () => void;
+  /** 重试回调回传本项 key：调用方传稳定引用即可，memo 才有效 */
+  onRetry: (key: ServerItemKey) => void;
 }
 
 const STATUS_LABEL: Record<ItemStatus, string> = {
@@ -53,7 +54,12 @@ function flattenDetail(detail: Record<string, unknown>): Array<{ k: string; v: s
   return rows;
 }
 
-export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) {
+/**
+ * 单项诊断卡（memo）：meta 是 DIAGNOSE_ITEMS 模块常量、result 按项对象引用稳定、
+ * onRetry 由调用方传稳定回调——全量诊断逐项回包 / 输入框打字时，
+ * 未变化的卡片整列跳过重绘，只重绘刚回包的那一张。
+ */
+const DiagnoseCard = memo(function DiagnoseCard({ meta, result, loading, onRetry }: Props) {
   const [expanded, setExpanded] = useState(false);
 
   const status: ItemStatus = loading ? 'pending' : result?.status ?? 'pending';
@@ -83,7 +89,7 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
               className="px-3 py-3 rounded-md mr-1 bg-primary-soft active:opacity-60"
               onClick={(e) => {
                 e.stopPropagation();
-                onRetry();
+                onRetry(meta.key);
               }}
             >
               <Text className="text-primary text-xs">重试</Text>
@@ -126,4 +132,6 @@ export default function DiagnoseCard({ meta, result, loading, onRetry }: Props) 
       )}
     </View>
   );
-}
+});
+
+export default DiagnoseCard;

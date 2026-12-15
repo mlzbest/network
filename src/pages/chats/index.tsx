@@ -260,6 +260,10 @@ const ChatsPage = () => {
   // 120秒无操作自动返回 ping 页：起点/代次统一由模块级 page-guard 管理，
   // 组件内只持有本实例的代次号（旧实例补跑一律静默忽略，防误踢新页面）。
   const genRef = useRef(0);
+  // 页面可见性（didShow/didHide 维护）：tab 页切走 / chat 详情盖住时本页不卸载，
+  // 30s tick 与偏好轮询必须停——否则用户停在聊天详情里，本页仍在后台每 30s
+  // 整表重渲染 + 拉对方资料 + 拉偏好 + 触发登录统计查询，纯耗电耗流量。
+  const visibleRef = useRef(false);
   // 全局资料 store：列表头像统一按 peer id 从 byId 查（冷启动第一帧即有缓存值）。
   // ⚠️ 订阅整个 byId map 会让「任何一份资料变化」都触发整页重渲染——对方每 45 秒一次
   //    心跳上报（presence_at 变化）就会重渲染整个会话列表，长列表下体感明显发卡。
@@ -443,6 +447,7 @@ const ChatsPage = () => {
       logDbg(`[chats] 👻 [GUARD_STALE] [${timeStr}] didShow 但栈顶非本页(旧实例补触发), 忽略本次生命周期`);
       return;
     }
+    visibleRef.current = true;
     genRef.current = entry.mode === 'resume' ? retainGeneration(PAGE_ROUTE) : claimFreshEntry(PAGE_ROUTE);
     clearBackgroundNote();
 
@@ -615,7 +620,10 @@ const ChatsPage = () => {
   useEffect(() => {
     if (!isSelfhost || !user?.id) return;
     void loadPrefs();
-    const interval = setInterval(() => void loadPrefs(), 30_000);
+    // 隐藏期间不轮询（didShow 本就会补拉一次，回来即收敛）
+    const interval = setInterval(() => {
+      if (visibleRef.current) void loadPrefs();
+    }, 30_000);
     return () => clearInterval(interval);
   }, [user?.id, loadPrefs]);
 
@@ -654,6 +662,7 @@ const ChatsPage = () => {
 
   // 页面隐藏时:记录 hide 时刻 + 仅停表（保留起点供后台切回补判），清理轮询
   useDidHide(() => {
+    visibleRef.current = false;
     const timeStr = new Date().toLocaleTimeString();
     logDbg(`[chats] 👻 [${timeStr}] useDidHide 触发, 记录 hide 时刻 + 仅停表(保留计时起点供切回补判)`);
 
@@ -685,6 +694,10 @@ const ChatsPage = () => {
   // （一次批量查询，10 秒轮询之外的低频兜底），让「时间流逝」本身也能驱动数据更新。
   useEffect(() => {
     const t = setInterval(() => {
+      // 隐藏期间整段跳过：注释写的「仅页面可见期间运行」此前并未实现，
+      // tab 切走/chat 盖住时仍每 30s 重渲染 + 拉资料 + 连带登录统计查询。
+      // 回到本页 didShow 已强制刷新会话+资料，不依赖 tick 补数据。
+      if (!visibleRef.current) return;
       setTick((n) => n + 1);
       // ⚠️ 必须 filter(Boolean)：会话列表为空时 peerIdsKey 是空串，而 `''.split(',')`
       //    返回 `['']`（长度 1），会让下面的 length 判断误通过、白发一次 `in('id', [''])` 查询。
@@ -1271,14 +1284,24 @@ const ChatsPage = () => {
 
       {conversations.length > 0 && (
         <View className="px-4 py-2 bg-card border-b border-border">
-          <Input
-            className="w-full h-11 bg-secondary rounded-lg px-3 text-foreground text-sm border-0"
-            value={listKeyword}
-            confirmType="search"
-            onInput={(e) => { setListKeyword(e.detail.value); bumpGuard(genRef.current); }}
-            placeholder={isSelfhost ? '搜索会话 / 消息' : '搜索会话（昵称 / 用户名）'}
-            placeholderClass="text-muted-foreground"
-          />
+          <View className="flex flex-row items-center bg-secondary rounded-lg">
+            <Input
+              className="flex-1 h-11 px-3 text-foreground text-sm border-0"
+              value={listKeyword}
+              confirmType="search"
+              onInput={(e) => { setListKeyword(e.detail.value); bumpGuard(genRef.current); }}
+              placeholder={isSelfhost ? '搜索会话 / 消息' : '搜索会话（昵称 / 用户名）'}
+              placeholderClass="text-muted-foreground"
+            />
+            {listKeyword !== '' && (
+              <View
+                className="w-11 h-11 flex items-center justify-center shrink-0 active:opacity-60"
+                onClick={() => { setListKeyword(''); bumpGuard(genRef.current); }}
+              >
+                <View className="i-lucide-x w-4 h-4 text-muted-foreground" />
+              </View>
+            )}
+          </View>
         </View>
       )}
 

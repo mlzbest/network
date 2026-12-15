@@ -294,8 +294,9 @@ export default function LocationTrackPage() {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logDbg('[location-track] ❌ 查询地点失败:', msg);
-      setError(msg);
+      // 原始错误可能带内部接口地址（Failed to fetch: https://…），只进日志不进界面
+      logWarn('[location-track] ❌ 查询地点失败:', msg);
+      setError('查询地点失败，请检查网络后重试');
     } finally {
       setLoading(false);
     }
@@ -572,7 +573,8 @@ export default function LocationTrackPage() {
         const span = spans[`${p.lat.toFixed(3)},${p.lng.toFixed(3)}`];
         return (
           <View key={`${p.lat}_${p.lng}_${i}`} className="flex flex-row items-start mt-2">
-            <Text className="text-xs text-muted-foreground leading-relaxed w-6">{i + 1}.</Text>
+            {/* w-8：地点可达三位数序号，w-6 会溢出挤压右侧地名列 */}
+            <Text className="text-xs text-muted-foreground leading-relaxed w-8 shrink-0">{i + 1}.</Text>
             <View className="flex-1">
               <View className="flex flex-row items-center flex-wrap">
                 <Text className="text-xs text-foreground leading-relaxed">

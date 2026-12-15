@@ -203,3 +203,45 @@
   4.1.18→4.3.5 后产物含 `page:not(#\#)` 特异性 hack，微信 WXSS 解析器拒绝
   （上传报错 `app-origin.wxss: unexpected \``）；无官方开关关闭该 hack，
   已回退并精确锁定 4.1.18，后续升 tailwind 前必须先验产物无 `:not(#`。
+
+## 九、第五轮（2.5.0，2026-12-15）完成情况
+
+- **chat 三角拆分第二步 polling**：抽 `hooks/use-polling.ts`（176 行），
+  index.tsx 3340→3224 行；脚本逐字切片搬移、机器对照仅 3 处预期差异
+  （userId 参数、where 处理器注入、快照注释），退避/游标/合并逐项等价。
+  where 与定位/发送/自愈强耦合（~300 行暗号链路），未抽，保留原位经
+  whereHandlersRef 注入；下一步顺序 where→realtime。保留既有行为：doPoll
+  在途时 stopPolling 后 finally 仍 scheduleNext 复活计时器，待后续评估。
+- **Realtime `!bootstrapped` 门控确认是 bug 并已修**：chat 页订阅原仅
+  `!conversationId || !user` 门控，冷启动过渡 user（无 token）即建订阅——
+  legacy 下匿名订阅被 RLS 过滤却可能报 SUBSCRIBED 并停掉轮询降级，过渡期
+  静默收不到事件且无兜底；真值到达靠 user 引用变化侥幸重建，cleanup 还
+  误清缓存快照。现门控 `user && !bootstrapped` 并把 bootstrapped 入依赖，
+  与 app.tsx 全局订阅、chats 页 isAuthReady 同口径；selfhost 轮询启动随之
+  推迟到登录态真值（fetchMessages/发送本就同样门控），不做例外。
+  附带观察：profiles-store 模块级全局订阅同样无门控，可另行评估。
+- **WXSS 产物守门**：新增 `scripts/check-wxss.mjs`，扫描 dist 全部 wxss，
+  拦截 `:not(#`、`:has/:is/:where(`、选择器反斜杠转义（字符串字面量剥离
+  防误报）；接入 `build:weapp` 构建后自动执行（上传 workflow 走此命令，
+  坏产物在上传前即失败）+ 独立 `pnpm check:wxss`。当前产物通过、构造坏
+  样本（:not(#\#)/\:转义/:has）验证拦截 exit 1、dist 缺失 exit 1 不放行。
+- **界面/性能扫尾**：batch-diag 预加载 `network: all→wifi`（入口页冷启动
+  移动数据不再预下载 67KB 低频分包）；chats 隐藏页 30s tick/偏好轮询加
+  visibleRef 门控（原注释称仅可见运行、实现裸 interval，切 tab/进详情仍
+  整表重渲染+拉资料）；诊断运行中键盘确认防重入、单项重试竞态守卫、
+  DiagnoseCard/MultiProbe/DiagHistory memo 化；profile 底部留白、版本号/
+  更新日志 useMemo、头像失败首字回退、改邮箱重发/换邮箱；batch-diag 文案
+  对齐实际面板；location-track 错误文案不外露内部地址、序号列防溢出；
+  login 用户名确认键移焦密码框、chats 搜索一键清除。
+- **真机验收积压清单（截至 2.5.0，需 mao 设备逐项确认）**：删除会话/
+  清空记录、主色与统一顶栏观感、置顶/免打扰角标、消息搜索跳转、多行
+  输入封顶内滚与发送键、字号层级、缩略图图泡清晰度与旧图降级、表情面板
+  贴合、长昵称截断、断网 pill 位置、分包两页首次进入与 ping 预加载
+  进入感、320 小图清晰度、typing 指示（legacy）、流量下首次进批量诊断
+  等待感、chats 隐藏期间无后台请求、login 键盘「下一个」移焦、profile
+  底部留白与头像回退、微信登录与找回邮件收信（secrets 已恢复，待真机
+  注册绑邮箱走忘记密码验证）。
+- **剩余路线**：where/realtime 拆分、profiles-store 订阅门控评估、
+  doPoll 复活计时器评估、巨型文件 JSX 拆分（chats/profile）、login 页
+  小屏滚动与 auth 硬超时、eslint 10（等拍板）、Taro 4.3（单独一轮）、
+  legacy 剪枝/产品定位（等决策）、ci.yml backend-e2e job 待网页提交。

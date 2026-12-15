@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { View, Text } from '@tarojs/components';
 import type { DiagnoseResult } from '@/api/net-diagnose';
 
@@ -68,7 +68,8 @@ function extractThirdParty(result: DiagnoseResult): { ok: boolean; provider: str
   return { ok: !!t.ok, provider: t.provider ?? '', probes, error: t.error };
 }
 
-export default function MultiProbePanel({ result }: Props) {
+// memo：result 对象引用不变时跳过（父页逐项回包/打字不重算节点解析）
+const MultiProbePanel = memo(function MultiProbePanel({ result }: Props) {
   const [ceExpanded, setCeExpanded] = useState(false);
   const nodes = extractNodes(result);
   const thirdParty = extractThirdParty(result);
@@ -204,4 +205,6 @@ export default function MultiProbePanel({ result }: Props) {
       </View>
     </View>
   );
-}
+});
+
+export default MultiProbePanel;

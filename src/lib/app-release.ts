@@ -66,6 +66,7 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.5.0', date: '2026-12-15' },
   { version: '2.4.1', date: '2026-12-15' },
   { version: '2.4.0', date: '2026-12-15' },
   { version: '2.3.0', date: '2026-12-15' },
@@ -100,6 +101,19 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.5.0',
+    date: '2026-12-15',
+    title: '稳定性与体验优化',
+    items: [
+      '修复冷启动时偶发收不到新消息的问题',
+      '会话列表在后台不再空转刷新，更省电省流量',
+      '批量诊断仅在 Wi-Fi 下预下载，移动数据更省流量',
+      '诊断运行中防重复触发，单项重试更稳定',
+      '搜索框可一键清除，改邮箱可重发验证码',
+      '头像加载失败自动显示首字占位',
+    ],
+  },
   {
     version: '2.4.1',
     date: '2026-12-15',

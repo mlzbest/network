@@ -1,5 +1,5 @@
 import { View, Text } from '@tarojs/components';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { ItemStatus, ServerItemKey } from '@/api/net-diagnose';
 import { DIAGNOSE_ITEMS } from '@/api/net-diagnose';
 import type { DiagSnapshot, DiffEntry } from '@/lib/diag-history';
@@ -53,7 +53,7 @@ function absTimeLabel(at: number): string {
  * 历史对比面板：默认「本次 vs 上次」，可点时间线里任意一条切换基准，
  * 变成「本次 vs 所选记录」，回答「比上周是不是变差了」。
  */
-export default function DiagHistoryPanel({ history, onClear }: Props) {
+const DiagHistoryPanel = memo(function DiagHistoryPanel({ history, onClear }: Props) {
   // 选中的对比基准在 history 里的下标（1 = 上次，默认；0 是本次自身，不可作基准）
   const [selIdx, setSelIdx] = useState(1);
   if (history.length === 0) return null;
@@ -158,4 +158,6 @@ export default function DiagHistoryPanel({ history, onClear }: Props) {
       })}
     </View>
   );
-}
+});
+
+export default DiagHistoryPanel;

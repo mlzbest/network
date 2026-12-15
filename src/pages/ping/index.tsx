@@ -1,6 +1,6 @@
 import { View, Text, Input, ScrollView } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import DiagnoseCard from '@/components/diagnose-card';
 import MultiProbePanel from '@/components/multi-probe-panel';
 import DiagHistoryPanel from '@/components/diag-history-panel';
@@ -174,20 +174,23 @@ export default function PingPage() {
 
   const targetHost = useRef('');
 
-  const setItemPending = (key: ServerItemKey, on: boolean) => {
+  // 稳定回调链（setItemPending/putResult/execItem/handleRetryItem 均 useCallback）：
+  // DiagnoseCard 已 memo，onRetry 引用恒定 + result 对象不变时卡片跳过重绘，
+  // 输入框打字 / 其它项回包不再整列重渲染。
+  const setItemPending = useCallback((key: ServerItemKey, on: boolean) => {
     setPendingItems((prev) => {
       const next = new Set(prev);
       if (on) next.add(key); else next.delete(key);
       return next;
     });
-  };
+  }, []);
 
-  const putResult = (key: ServerItemKey, r: DiagnoseResult) => {
+  const putResult = useCallback((key: ServerItemKey, r: DiagnoseResult) => {
     setResults((prev) => ({ ...prev, [key]: r }));
-  };
+  }, []);
 
   /** 单项执行（服务端项走函数；local/arp 本地处理） */
-  const execItem = async (key: ServerItemKey, host: string, force: boolean) => {
+  const execItem = useCallback(async (key: ServerItemKey, host: string, force: boolean) => {
     if (key === 'arp') {
       putResult(key, buildArpResult());
       return;
@@ -203,9 +206,15 @@ export default function PingPage() {
     const r = await runServerItem(host, key, force);
     putResult(key, r);
     setItemPending(key, false);
-  };
+  }, [putResult, setItemPending]);
 
   const handleDiagnose = async (force = false) => {
+    // 重入守卫：运行中按钮已切成「停止」，但键盘确认键（onConfirm）仍可再次触发，
+    // 不挡会叠加一轮全量请求且旧轮结果被代次丢弃、白耗服务端探测配额。
+    if (running) {
+      Taro.showToast({ title: '诊断进行中，请先停止或等待完成', icon: 'none' });
+      return;
+    }
     const raw = inputValue.trim();
     if (!raw) {
       Taro.showToast({ title: '请输入域名或IP', icon: 'none' });
@@ -298,11 +307,30 @@ export default function PingPage() {
     Taro.showToast({ title: '已停止本次诊断', icon: 'none' });
   };
 
-  /** 单项重试 */
-  const handleRetryItem = async (key: ServerItemKey) => {
+  // running/pending 的 ref 镜像：供稳定回调 handleRetryItem 做并发守卫，
+  // 不把 state 放进 useCallback 依赖（否则每次回包回调换引用、卡片 memo 失效）
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  const pendingRef = useRef(pendingItems);
+  pendingRef.current = pendingItems;
+
+  /** 单项重试（稳定回调传给 memo 的 DiagnoseCard，key 由卡片回传） */
+  const handleRetryItem = useCallback(async (key: ServerItemKey) => {
     if (!targetHost.current) return;
+    // 全量运行中重试单项会与本轮回包竞态（结论先于重试落地）；同项连点叠加请求
+    if (runningRef.current || pendingRef.current.has(key)) {
+      Taro.showToast({ title: '诊断进行中，请等待完成', icon: 'none' });
+      return;
+    }
     await execItem(key, targetHost.current, true);
-  };
+  }, [execItem]);
+
+  /** 历史面板清空（稳定回调，DiagHistoryPanel memo 用） */
+  const handleClearHistory = useCallback(() => {
+    clearDiagHistory(targetHost.current);
+    setHistory([]);
+    Taro.showToast({ title: '历史已清空', icon: 'none' });
+  }, []);
 
   /** 图例锚点导航：滚动到对应分组。
    * 【真机根因】本页外层 View 是 min-h-screen，ScrollView(flex-1) 在微信端并未形成
@@ -580,7 +608,7 @@ export default function PingPage() {
                       meta={meta}
                       result={results[meta.key]}
                       loading={pendingItems.has(meta.key)}
-                      onRetry={() => handleRetryItem(meta.key)}
+                      onRetry={handleRetryItem}
                     />
                     {/* 多点拨测项：在通用卡片下方追加节点视角对比面板 */}
                     {meta.key === 'multiprobe' && results[meta.key] && !pendingItems.has(meta.key) && (
@@ -665,14 +693,7 @@ export default function PingPage() {
 
         {/* 历史对比面板（该目标有历史记录时展示；面板内可自选对比基准） */}
         {started && !running && history.length > 0 && (
-          <DiagHistoryPanel
-            history={history}
-            onClear={() => {
-              clearDiagHistory(targetHost.current);
-              setHistory([]);
-              Taro.showToast({ title: '历史已清空', icon: 'none' });
-            }}
-          />
+          <DiagHistoryPanel history={history} onClear={handleClearHistory} />
         )}
 
         {/* 空态提示 */}

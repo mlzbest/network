@@ -103,6 +103,8 @@ export default function LoginPage() {
   const [forgotVisible, setForgotVisible] = useState(false);
   // 密码可见性切换（明文/密文），默认密文；小眼睛整行可点，热区足够
   const [pwdVisible, setPwdVisible] = useState(false);
+  // 用户名框键盘「下一个」后自动聚焦密码框（confirmType=next 本身不移焦）
+  const [pwdFocus, setPwdFocus] = useState(false);
   // 提交防重入：busy 驱动按钮禁用态/文案，busyRef 同步守卫挡住同一 tick 内的连点
   // （setState 异步，仅靠 busy 时快速双击仍可能两次进入 submit）。
   const [busyKind, setBusyKind] = useState<'password' | 'weapp' | null>(null);
@@ -361,6 +363,7 @@ export default function LoginPage() {
           className="flex-1 bg-transparent text-foreground text-sm"
           type="text"
           confirmType="next"
+          onConfirm={() => setPwdFocus(true)}
           value={username}
           placeholder="请输入用户名"
           placeholderClass="text-muted-foreground"
@@ -378,6 +381,8 @@ export default function LoginPage() {
         <Input
           className="flex-1 bg-transparent text-foreground text-sm"
           confirmType="done"
+          focus={pwdFocus}
+          onBlur={() => setPwdFocus(false)}
           onConfirm={() => onPasswordSubmit()}
           password={!pwdVisible}
           value={password}

@@ -16,9 +16,9 @@ import { logDbg } from '@/lib/logger';
  * 批量诊断独立页：从 ping 页输入区「多个地址一起测？」入口 navigateTo 进入。
  * 面板本体复用 components/batch-probe-panel（withCardShell=false，标题与外壳由本页提供）。
  *
- * 「详情」下钻在**本页内**展开全量分层诊断（components/full-diag-panel）——
- * 批量列表只跑 DNS + Ping 轻量两项，点详情后补齐多DNS比对/端口/路由/HTTP/TLS/
- * 多点拨测/吞吐等后续各项，不再跳回 ping 页。同时仍写入一次性交接 key：
+ * 「全量诊断」下钻在**本页内**展开全量分层诊断（components/full-diag-panel）——
+ * 面板本体是单步指令测试（选指令 + 填目标），点「全量诊断」后补齐全部检测项，
+ * 不再跳回 ping 页。同时仍写入一次性交接 key：
  * 若用户之后手动返回 ping 页，可自动回填该目标并跑一次全量诊断（take 后即焚）。
  */
 export default function BatchDiagPage() {
@@ -62,7 +62,7 @@ export default function BatchDiagPage() {
       <Text className="text-muted-foreground text-xs mb-5 leading-relaxed">
         {deepTarget !== ''
           ? '正在对该目标执行全量分层诊断（含 DNS、Ping 之后的端口、路由、HTTP、TLS、多点拨测、吞吐等各项）。'
-          : '一次输入多个地址，轮流做 DNS + Ping 轻量探测，快速判断是不是只有某个网站打不开；点某行「详情」可在本页跑完全部检测项。仅检测自有或已获授权目标。'}
+          : '选择一项指令并填写目标，单步检测该环节是否正常；测完可点「全量诊断」在本页跑完全部检测项。仅检测自有或已获授权目标。'}
       </Text>
 
       {/* 两面板常驻挂载、display 切换：下钻再返回不丢批量输入/结果 state */}
