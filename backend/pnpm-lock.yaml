@@ -51,6 +51,9 @@ importers:
       embedded-postgres:
         specifier: 18.6.0-beta.19
         version: 18.6.0-beta.19
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       socket.io-client:
         specifier: ^4.8.4
         version: 4.8.4
