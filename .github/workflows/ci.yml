@@ -1,11 +1,9 @@
 name: CI
 
-
 on:
   push:
     branches: [main]
   pull_request:
-
 
 permissions:
   contents: read
@@ -53,7 +51,6 @@ jobs:
             deno check "$f"
           done
 
-
   # 后端 smoke + 适配层 e2e：PGlite 临时库 + tsx 起服务，与本机共用
   # backend/scripts/ci-e2e.sh（本机已验证可跑通；CI 首次运行结果以 Actions 为准）
   backend-e2e:
@@ -65,3 +62,12 @@ jobs:
         with:
           node-version: 20
       - name: Enable pnpm (corepack)
+        run: |
+          corepack enable
+          corepack prepare pnpm@9.0.0 --activate
+      - name: Install backend deps
+        working-directory: backend
+        run: pnpm install --frozen-lockfile
+      - name: Backend smoke + adapter e2e (PGlite)
+        working-directory: backend
+        run: pnpm test:ci-e2e
