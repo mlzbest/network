@@ -8,6 +8,8 @@ import { useMessagesStore } from '@/store/messages-store';
 import { initTheme } from '@/store/theme-store';
 import '@/app.css';
 import { recordHeartbeat } from '@/api/profiles';
+import { fetchConversationPrefs } from '@/api/conversations';
+import { syncChatsTabBadge } from '@/lib/tabbar-badge';
 // 冷启动即加载鉴权与资料 store 模块。注意：光靠副作用 import 是不够的——
 // Rollup 会把「没有值被实际使用」的 import 摇掉，dist/app.js 里连公共 chunk 的
 // require 都不会留下（上一轮就是这么失败的）。真正生效的是 useLaunch 里
@@ -242,18 +244,40 @@ const App = ({ children }: PropsWithChildren) => {
           } catch { return ''; }
         })();
         if (routeNow === 'pages/chats/index' || routeNow === 'pages/chat/index') return;
-        const { data, error } = await supabase
-          .from('conversations')
-          .select('id, last_message_at')
-          .or(`user1_id.eq.${st.user.id},user2_id.eq.${st.user.id}`);
+        // 偏好一并拉：他设备切换免打扰/置顶不推进 last_message_at，
+        // 只看会话签名会漏掉角标口径变化（免打扰未读不计入全局角标）。
+        const [{ data, error }, prefs] = await Promise.all([
+          supabase
+            .from('conversations')
+            .select('id, last_message_at')
+            .or(`user1_id.eq.${st.user.id},user2_id.eq.${st.user.id}`),
+          fetchConversationPrefs(),
+        ]);
         if (error || !data) return;
-        const signature = (data as any[])
-          .map((c) => `${c.id}:${c.last_message_at ?? ''}`)
-          .sort()
-          .join('|');
+        const mutedIds = new Set(prefs.filter((p) => p.muted).map((p) => p.conversation_id));
+        const signature = [
+          ...(data as any[]).map((c) => `${c.id}:${c.last_message_at ?? ''}`),
+          ...prefs.map((p) => `pref:${p.conversation_id}:${p.pinned ? 1 : 0}${p.muted ? 1 : 0}`),
+        ].sort().join('|');
+        if (badgeSignature === null || signature !== badgeSignature) {
+          // 角标按「未读总数 − 免打扰会话未读」同步（与 chats 页同一口径）；
+          // 列表刷新随后还会再校正一次，这里先用现有 store 数据即时收敛。
+          const total = useChatsStore.getState().conversations.reduce(
+            (sum, c) => sum + (mutedIds.has(c.id) || c.muted ? 0 : (c.unread_count ?? 0)),
+            0,
+          );
+          syncChatsTabBadge(total);
+        }
         if (badgeSignature !== null && signature !== badgeSignature) {
-          logDbg('[app] 🔴 全局角标轮询发现会话变化，刷新会话列表');
-          void useChatsStore.getState().fetchConversations(true);
+          logDbg('[app] 🔴 全局角标轮询发现会话/偏好变化，刷新会话列表');
+          // 刷新完成后用新列表再同步一次角标：用户可能从未进过 chats 页，
+          // 不能只靠 chats 页 effect 收敛（新消息未读数在此刻才进 store）。
+          await useChatsStore.getState().fetchConversations(true);
+          const total = useChatsStore.getState().conversations.reduce(
+            (sum, c) => sum + (mutedIds.has(c.id) || c.muted ? 0 : (c.unread_count ?? 0)),
+            0,
+          );
+          syncChatsTabBadge(total);
         }
         badgeSignature = signature;
       } catch (e) {

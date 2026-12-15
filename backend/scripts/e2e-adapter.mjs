@@ -273,6 +273,42 @@ section('位置隐私 + 导出/注销');
   check('注销后无法登录 → 401', relogin.status === 401, relogin.status);
 }
 
+// ── 会话偏好 + 消息搜索（HTTP 直测专用端点，与前端 api 同路径）──────────────
+section('会话置顶/免打扰 + 消息搜索');
+{
+  const myToken = (await sb.auth.getSession()).data?.session?.access_token;
+  const call = (method, path, token, body) => fetch(`${BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: body ? JSON.stringify(body) : undefined,
+  }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+
+  const setPin = await call('POST', '/api/conversation-prefs', myToken,
+    { conversation_id: convId, pinned: true });
+  check('置顶 → pinned=true', setPin.json?.data?.pinned === true, setPin);
+  const setMute = await call('POST', '/api/conversation-prefs', myToken,
+    { conversation_id: convId, muted: true });
+  check('免打扰 → muted=true 且 pinned 保留',
+    setMute.json?.data?.muted === true && setMute.json?.data?.pinned === true, setMute);
+  const mine = await call('GET', '/api/conversation-prefs', myToken);
+  check('本人偏好列表命中', (mine.json?.data ?? []).some(
+    (x) => x.conversation_id === convId && x.pinned && x.muted), mine);
+  const peerPrefs = await call('GET', '/api/conversation-prefs', peerToken);
+  check('对方偏好隔离', !(peerPrefs.json?.data ?? []).some(
+    (x) => x.conversation_id === convId), peerPrefs);
+
+  const kw = `adapter-search-${RUN}`;
+  await sb.from('messages').insert({ conversation_id: convId, content: `prefix ${kw} 50%_off` });
+  const hit = await call('POST', '/api/messages/search', myToken, { keyword: kw });
+  check('搜索命中（会话/片段正确）', (hit.json?.data?.items ?? []).length === 1
+    && hit.json.data.items[0].conversation_id === convId
+    && hit.json.data.items[0].snippet.includes(kw), hit);
+  const pct = await call('POST', '/api/messages/search', myToken, { keyword: '50%_off' });
+  check('搜索 %/_ 字面匹配', (pct.json?.data?.items ?? []).length === 1, pct);
+  const peerHit = await call('POST', '/api/messages/search', peerToken, { keyword: kw });
+  check('会话对方同样可搜到', (peerHit.json?.data?.items ?? []).length === 1, peerHit);
+}
+
 // ── 删除整个会话（deleteConversation 真实链路：upsert 标记 + purge RPC）──────
 // ⚠️ 回归：适配层曾缺 .upsert()，selfhost 下删会话直接 TypeError；
 //    smoke 直测 RPC 绕过了前端链路没测出来，此处必须走适配器全链路。

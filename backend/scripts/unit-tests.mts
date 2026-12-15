@@ -27,6 +27,8 @@ const { signMedia, verifyMediaSignature, isKnownMediaBucket } = await import('..
 const { signToken, verifyToken } = await import('../src/auth/jwt.js');
 const { buildMailContent } = await import('../src/edge/mail-content.js');
 const { parseRangeHeader, resolveRange } = await import('../src/storage/range.js');
+const { normalizePrefFlag, escapeLikePattern, buildSearchSnippet, normalizeSearchLimit } =
+  await import('../src/data/prefs-search.js');
 const { hashPassword, verifyPassword, verifyPasswordDetailed, isBcryptHash, isScryptHash } =
   await import('../src/auth/password.js');
 
@@ -791,6 +793,35 @@ await check('publicUser 暴露 has_password 布尔且不外泄 password_hash', (
   assert.ok(src.includes('has_password: !!p.password_hash'));
   const m = /function publicUser[\s\S]*?\n}/.exec(src);
   assert.ok(m && !/password_hash:/.test(m[0].replace('has_password: !!p.password_hash', '')));
+});
+
+console.log('会话偏好 / 消息搜索纯逻辑');
+await check('normalizePrefFlag 只收 boolean/0/1', () => {
+  assert.equal(normalizePrefFlag(true), 1);
+  assert.equal(normalizePrefFlag(1), 1);
+  assert.equal(normalizePrefFlag(false), 0);
+  assert.equal(normalizePrefFlag(0), 0);
+  for (const v of ['true', 2, null, undefined, {}]) assert.equal(normalizePrefFlag(v), null);
+});
+await check('escapeLikePattern 转义 % _ \\ 按字面匹配', () => {
+  assert.equal(escapeLikePattern('100%_x\\y'), '100\\%\\_x\\\\y');
+  assert.equal(escapeLikePattern('普通关键词'), '普通关键词');
+});
+await check('buildSearchSnippet 以命中为中心截取、未命中取开头', () => {
+  const long = 'a'.repeat(100) + 'needle' + 'b'.repeat(100);
+  const snip = buildSearchSnippet(long, 'NEEDLE');
+  assert.ok(snip.includes('needle') && snip.startsWith('…') && snip.endsWith('…'));
+  assert.equal(buildSearchSnippet('短文本', '不存在'), '短文本');
+});
+await check('normalizeSearchLimit 默认 30 封顶 50', () => {
+  assert.equal(normalizeSearchLimit(undefined), 30);
+  assert.equal(normalizeSearchLimit(0), 30);
+  assert.equal(normalizeSearchLimit(10), 10);
+  assert.equal(normalizeSearchLimit(999), 50);
+});
+await check('conversation_prefs 不登记 schema-map（/api/db 不可达）', async () => {
+  const r = await runQuery({ op: 'select', table: 'conversation_prefs' }, 'u1');
+  assert.ok(r.error);
 });
 
 console.log(`\nunit-tests: ${passed} passed, ${failed} failed`);

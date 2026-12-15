@@ -1,15 +1,53 @@
-import { supabase } from '@/supabase/client';
+import { supabase, isSelfhost } from '@/supabase/client';
 import type { Database } from '@/supabase/types';
 import { useProfilesStore } from '@/store/profiles-store';
 import { buildThumbUrl } from '@/lib/thumb-url';
 import type { Profile } from './profiles';
 import { logDbg, logWarn, logErr } from '../lib/logger';
+import { selfhostRequest } from './selfhost-request';
 
 export type Conversation = Database['public']['Tables']['conversations']['Row'];
 export type ConversationInsert = Database['public']['Tables']['conversations']['Insert'];
 
 /** 会话级软删除记录（谁把这个会话删了） */
 type ConvDeleteRow = Database['public']['Tables']['conversation_deletes']['Row'];
+
+/** 会话偏好（置顶/免打扰，per-user，selfhost 专用端点；legacy 冻结不做） */
+export interface ConversationPref {
+  conversation_id: string;
+  pinned: boolean;
+  muted: boolean;
+  updated_at?: string;
+}
+
+/**
+ * 拉取本人全部会话偏好。任何失败（legacy 模式 / 旧后端未部署该端点 /
+ * 网络抖动）都降级为空数组：偏好是增强项，绝不能拖垮会话列表本身。
+ */
+export async function fetchConversationPrefs(): Promise<ConversationPref[]> {
+  if (!isSelfhost) return []; // legacy 冻结：不发请求、不刷警告日志
+  try {
+    const rows = await selfhostRequest<ConversationPref[]>('/api/conversation-prefs', 'GET');
+    return Array.isArray(rows) ? rows : [];
+  } catch (e) {
+    logWarn('[api] 拉取会话偏好失败，本次按无偏好降级:', (e as Error)?.message || e);
+    return [];
+  }
+}
+
+/**
+ * 设置单个会话偏好（部分更新：只传 pinned 不影响 muted，反之亦然）。
+ * 失败抛错由 UI 提示——写入失败不能假装成功，否则排序/角标与服务端不一致。
+ */
+export async function setConversationPref(
+  conversationId: string,
+  pref: { pinned?: boolean; muted?: boolean },
+): Promise<ConversationPref> {
+  return selfhostRequest<ConversationPref>('/api/conversation-prefs', 'POST', {
+    conversation_id: conversationId,
+    ...pref,
+  });
+}
 
 /**
  * 取当前用户已「软删除」的会话 id 集合。
@@ -90,6 +128,10 @@ export interface ConversationWithPeer extends Conversation {
    * 与 media_url 同时写入，让本地缓存快照自带缩略图，首屏不必等一次网络刷新。
    */
   last_message_thumb_url?: string;
+  /** 本人置顶（selfhost 偏好；legacy/无偏好时 undefined，排序不提前） */
+  pinned?: boolean;
+  /** 本人免打扰（未读不计入全局角标，列表灰徽章 + 静音标识） */
+  muted?: boolean;
 }
 
 /** RPC 返回的单个会话聚合统计 */
@@ -121,7 +163,7 @@ export async function listConversations(currentUserId: string): Promise<Conversa
   // 三路并行：会话行 + 服务端统计 + 本人已软删除的会话集合。
   // 双向软删除语义下，「我删过的会话」不再从数据库消失，只在这里过滤掉，
   // 对方仍能看到并继续发消息。
-  const [convRes, summaryRes, myDeletedSet] = await Promise.all([
+  const [convRes, summaryRes, myDeletedSet, prefs] = await Promise.all([
     supabase
       .from('conversations')
       .select('*')
@@ -129,7 +171,10 @@ export async function listConversations(currentUserId: string): Promise<Conversa
       .order('last_message_at', { ascending: false, nullsFirst: false }),
     supabase.rpc('get_conversation_summaries'),
     fetchMyDeletedConvIds(currentUserId),
+    // 偏好与列表并行拉（失败自降级为空，不阻塞列表）
+    fetchConversationPrefs(),
   ]);
+  const prefMap = new Map(prefs.map((p) => [p.conversation_id, p]));
   if (convRes.error) throw new Error(`查询会话列表失败: ${convRes.error.message}`);
   const allData = convRes.data ?? [];
   // 先剔除本人已删除的会话，再进入后续统计与资料拼装
@@ -201,8 +246,13 @@ export async function listConversations(currentUserId: string): Promise<Conversa
       ...(summary?.last_visible_media_url
         ? { last_message_thumb_url: buildThumbUrl(summary.last_visible_media_url) }
         : {}),
+      ...(prefMap.get(c.id)?.pinned ? { pinned: true } : {}),
+      ...(prefMap.get(c.id)?.muted ? { muted: true } : {}),
     });
   }
+
+  // 置顶优先：稳定排序只按 pinned 分组，组内保持 last_message_at 倒序
+  filteredConversations.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
 
   logDbg(
     `[api] 会话列表加载完成: ${filteredConversations.length}/${data.length} 个会话, 耗时 ${Date.now() - t0}ms` +

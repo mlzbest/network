@@ -253,6 +253,14 @@ page {
 }
 
 @theme inline {
+  /* 字号三级口径（2.2.0 上移一档，审计：text-xs 占 72% 且 24rpx 作正文过小）：
+     正文 text-sm=30rpx / 次级 text-xs=26rpx / 辅助 text-[22rpx]（仅时间戳、角标）。
+     标题 text-base=32rpx、text-lg=36rpx 保持默认。密集诊断面板仍可用 text-xs，
+     因其已从 24rpx 抬到 26rpx。行高随字号同步，避免固定行高裁切。 */
+  --text-xs: 26rpx;
+  --text-xs--line-height: 1.45;
+  --text-sm: 30rpx;
+  --text-sm--line-height: 1.5;
   --color-background: var(--background, #ffffff);
   --color-foreground: var(--foreground, #0f172a);
   --color-card: var(--card, #ffffff);

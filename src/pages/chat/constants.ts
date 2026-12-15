@@ -22,9 +22,16 @@ export const MAX_CHAT_IMAGES = 9;
 
 // 进度条浮在输入行正上方：输入行实测高度约 56px（py-2 + w-9 圆环），用常量而非任意值类名
 export const INPUT_ROW_HEIGHT = 56;
+/** 多行输入框单行高（text-base 16px × leading-6 1.5 = 24px），与 Textarea className 同源 */
+export const TEXTAREA_LINE_H = 24;
+/**
+ * 多行输入框自适应上限：5 行（5 × 24 = 120px），超出后框内滚动（微信同款口径）。
+ * ⚠️ 靠 style.maxHeight 封顶 autoHeight；改行高必须同步改 TEXTAREA_LINE_H 与 leading 类名。
+ */
+export const TEXTAREA_MAX_H = TEXTAREA_LINE_H * 5;
 /**
  * 表情面板尺寸（微信原生口径：面板从底部向上展开、**盖住键盘区域**）。
- * ⚠️ 这两个常量必须与 `inputAreaH` 的算式同源，改一处必须改另一处。
+ * ⚠️ 这两个常量必须与预算等式 emojiPanelH 的算式同源，改一处必须改另一处。
  * ⚠️ 面板高度取 240px（约 4 行表情）：微信原生面板约 250px，再高会把消息区压得太窄。
  */
 export const EMOJI_PANEL_H = 240;

@@ -96,3 +96,33 @@
 6. 缩略图 transform 评估（R2/Worker 侧缩放 vs 现状）。
 7. 依赖大版本升级独立轮次（Taro、zustand、eslint flat config 等）。
 8. legacy 剪枝（拍板后）：删双栈、收敛 env、更新文档与 CI。
+
+## 六、第二轮（2.2.0，2026-12-15）完成情况
+
+- **chat 页 hooks 拆分第二步**：4205→3399 行，抽 7 个无 JSX hook（录音、长按/多选、
+  转写、连点出口、语音播放、表情面板、草稿）。Realtime+轮询+typing+where 共用
+  ref 与互回调、发送链路、滚动锚定、图片流水线保留页面内，理由见上表风险口径。
+- **chat 输入区 Textarea 多行**：autoHeight 封顶 5 行内滚、confirmType=send、
+  去完成栏、maxlength 解除；键盘只经预算等式补偿一处，表情面板打开时清键盘高
+  单独预算（旧版面板叠加残留键盘高双扣已修）。真机待验：封顶内滚、发送键、
+  表情插入光标、多行键盘/面板贴合。
+- **字号层级上移**：@theme 令牌 text-sm 28→30rpx、text-xs 24→26rpx（三级口径：
+  正文 30 / 次级 26 / 辅助 22），协议正文、更新日志条目、profile 说明段等正文级
+  text-xs 改 text-sm；密集诊断面板保留 text-xs（已随令牌抬升）。
+- **会话置顶/免打扰**：新表 conversation_prefs + 专用路由（参与者校验、部分更新
+  合并、/api/db 不可达）；长按菜单设置、置顶排序、免打扰不计角标（列表与全局
+  轮询同口径）；legacy 功能隐藏。生产 D1 已建表、Worker 已部署。
+- **消息搜索**：服务端全量查询（仅本人会话、排除撤回/软删/暗号、LIKE 转义、
+  限流、片段返回），chats 页搜索框双区共存。选服务端因本地缓存仅 100 条/会话。
+- **缩略图 transform 未落地**：selfhost 存储忽略 transform 参数（原样原图，
+  发图已压 1280px，浪费有界）；Workers 无图片库、CF Images 需付费开通。
+  前端双传方案已评估（canvas 同批产 160 小图、约定路径、best-effort、降级原图），
+  生产者侧在 chat/upload，需与 chat 任务合并的下一轮落地，或 mao 开通 CF Images。
+- **依赖大版本未升**：eslint 已出 10、zustand 已出 5；eslint 插件链
+  （tailwindcss/react 插件）与 zustand/shallow 入口变化需独立轮次全量验证，
+  不与功能改动混杂。typescript 5.4 同理随 Taro 升级评估。
+- **界面扫尾**：硬编码色仅剩 var() fallback 与地图标记色（深浅双份），无 hover
+  依赖，按压反馈覆盖无缺口。
+- 验证：validate、unit、smoke、e2e、frontend-unit、adapter-contract、
+  selfhost 构建全绿（数字见发版报告）；部署后 health db/storage=true，
+  wx/mail=false 为待 mao 重填 Secret（已知，与本轮无关）。

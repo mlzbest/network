@@ -8,7 +8,7 @@
 --     带 dashed uuid 字符串同样兼容，id 在运行时只是不透明字符串）
 --   - timestamptz → TEXT ISO-8601（strftime 产出 'YYYY-MM-DDTHH:MM:SSZ'，
 --     与 JS 侧 new Date().toISOString() 的排序一致）
---   - boolean → INTEGER 0/1（库内唯一布尔列 hide_presence）
+--   - boolean → INTEGER 0/1（hide_presence / conversation_prefs.pinned·muted）
 --   - double precision → REAL；date → TEXT
 --   - plpgsql 函数改写为：触发器（SQLite 语法）+ 应用层 SQL（routes.ts 特判）
 --   - 外键级联依赖 PRAGMA foreign_keys=D1 默认开启
@@ -84,6 +84,20 @@ CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_user1_last ON conversations(user1_id, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_conversations_user2_last ON conversations(user2_id, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_profiles_openid ON profiles(openid);
+
+-- 会话偏好（置顶/免打扰，per-user）：只经专用路由 /api/conversation-prefs
+-- 读写（参与者校验 + 部分更新合并），不登记 schema-map、/api/db 不可达。
+-- pinned/muted 用 INTEGER 0/1 与 Postgres 版同型，避开 boolean 方言差异
+-- （PG boolean 不收整数参数、D1 无 boolean 类型）。存量 D1 重跑本文件补建。
+CREATE TABLE IF NOT EXISTS conversation_prefs (
+  user_id         TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  muted           INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1)),
+  updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (user_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_prefs_conv ON conversation_prefs(conversation_id);
 
 CREATE TABLE IF NOT EXISTS message_deletes (
   id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),

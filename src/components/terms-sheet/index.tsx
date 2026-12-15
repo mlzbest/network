@@ -67,7 +67,7 @@ export default function TermsSheet({
           {SECTIONS.map((s) => (
             <View key={s.title}>
               <Text className="block text-sm font-bold text-foreground mb-1">{s.title}</Text>
-              <Text className="block text-xs text-muted-foreground leading-relaxed mb-3">{s.body}</Text>
+              <Text className="block text-sm text-muted-foreground leading-relaxed mb-3">{s.body}</Text>
             </View>
           ))}
         </ScrollView>

@@ -4,7 +4,7 @@
  * D1 通道（Workers Free 主路径，wrangler.workers.jsonc 含 d1_databases）：
  *   node scripts/bootstrap-db.mjs            # 自动识别 D1 配置
  *   → wrangler d1 execute detect-network-db --remote --file schema.d1.sql
- *   → sqlite_master 核对 9 张业务表
+ *   → sqlite_master 核对 10 张业务表
  *
  * Postgres 通道（VPS / 容器 / 本地 PGlite）：
  *   DATABASE_URL='postgres://…' node scripts/bootstrap-db.mjs
@@ -25,10 +25,10 @@ const WRANGLER_CFG = join(ROOT, 'wrangler.workers.jsonc');
 const SCHEMA_PG = join(BACKEND, 'src', 'db', 'schema.sql');
 const SCHEMA_D1 = join(BACKEND, 'src', 'db', 'schema.d1.sql');
 
-// 与 schema 的实际 9 张表保持一致。
+// 与 schema 的实际 10 张业务表保持一致（auth 安全表不在此核对清单内）。
 const TABLES = [
   'profiles', 'conversations', 'messages', 'user_we_run_steps',
-  'conversation_deletes', 'message_deletes', 'message_visibility',
+  'conversation_deletes', 'conversation_prefs', 'message_deletes', 'message_visibility',
   'login_events', 'user_location_history',
 ];
 
@@ -96,7 +96,7 @@ async function bootstrapD1() {
   ], { cwd: ROOT, encoding: 'utf8', env: process.env });
   const out = `${r.stdout || ''}${r.stderr || ''}`;
   const present = new Set(
-    [...out.matchAll(/"((?:profiles|conversations|messages|user_we_run_steps|conversation_deletes|message_deletes|message_visibility|login_events|user_location_history))"/g)].map((m) => m[1]),
+    [...out.matchAll(/"((?:profiles|conversations|messages|user_we_run_steps|conversation_deletes|conversation_prefs|message_deletes|message_visibility|login_events|user_location_history))"/g)].map((m) => m[1]),
   );
   const missing = TABLES.filter((t) => !present.has(t));
   console.log(`[db] 业务表命中 ${TABLES.length - missing.length}/${TABLES.length}`);

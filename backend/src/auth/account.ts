@@ -17,7 +17,7 @@ import { removeObject } from '../storage/index.js';
  *    「已注销用户」。
  *  - 清除：username/email（换成不可登录的随机占位）、nickname、avatar、
  *    openid/unionid、password_hash、找回哈希、全部位置/在线列；
- *    login_events / user_location_history / user_we_run_steps 本人行全删；
+ *    login_events / user_location_history / user_we_run_steps / conversation_prefs 本人行全删；
  *    本人软删/隐藏标记全删；改邮箱验证码删除。
  *  - 本人发出消息的 media_url 清空并尽力删除对应存储对象（引用先收集、
  *    对象删除失败只记日志，引用照清——残留对象无引用不可达，待存储侧
@@ -91,6 +91,11 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
       [uid],
       EXPORT_CAPS.steps,
     );
+    const conversationPrefs = await query(
+      `SELECT conversation_id, pinned, muted, updated_at
+       FROM conversation_prefs WHERE user_id = ? ORDER BY updated_at ASC`,
+      [uid],
+    );
     const loginEvents = await capped(
       'SELECT logged_at FROM login_events WHERE user_id = ? ORDER BY logged_at ASC',
       [uid],
@@ -109,6 +114,12 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
         messages: messages.rows.map((m: any) => ({
           ...m,
           direction: m.sender_id === uid ? 'sent' : 'received',
+        })),
+        conversation_prefs: conversationPrefs.rows.map((r: any) => ({
+          conversation_id: r.conversation_id,
+          pinned: Number(r.pinned) === 1,
+          muted: Number(r.muted) === 1,
+          updated_at: r.updated_at,
         })),
         location_history: location.rows,
         steps: steps.rows,
@@ -170,6 +181,7 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
       'DELETE FROM user_location_history WHERE user_id = ?',
       'DELETE FROM user_we_run_steps WHERE user_id = ?',
       'DELETE FROM conversation_deletes WHERE user_id = ?',
+      'DELETE FROM conversation_prefs WHERE user_id = ?',
       'DELETE FROM message_deletes WHERE user_id = ?',
       'DELETE FROM message_visibility WHERE user_id = ?',
       'DELETE FROM email_change_codes WHERE user_id = ?',

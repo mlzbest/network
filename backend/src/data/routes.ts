@@ -3,6 +3,13 @@ import { query } from '../db/pool.js';
 import { requireAuth } from '../auth/guard.js';
 import { runQuery, type QuerySpec } from './query-engine.js';
 import { isConversationParticipant } from './ownership.js';
+import { hitRateLimit } from '../auth/rate-limit-db.js';
+import {
+  normalizePrefFlag,
+  escapeLikePattern,
+  buildSearchSnippet,
+  normalizeSearchLimit,
+} from './prefs-search.js';
 
 /**
  * 写操作后的实时广播通过运行时注入，而不是静态 import realtime/index.ts：
@@ -154,6 +161,8 @@ export async function dataRouter(app: FastifyInstance) {
       );
       const purged = Boolean(d1.rows[0]?.d) && Boolean(d2.rows[0]?.d);
       if (purged) {
+        // 偏好行随会话彻底清理（FK CASCADE 本可兜底，显式删防 FK 未开启的存量库残留）
+        await query('DELETE FROM conversation_prefs WHERE conversation_id = ?', [convId]);
         await query('DELETE FROM messages WHERE conversation_id = ?', [convId]);
         await query('DELETE FROM conversation_deletes WHERE conversation_id = ?', [convId]);
         await query('DELETE FROM conversations WHERE id = ?', [convId]);
@@ -163,6 +172,136 @@ export async function dataRouter(app: FastifyInstance) {
     }
 
     return reply.code(404).send({ error: `未知 RPC: ${name}` });
+  });
+
+  // 会话偏好（置顶/免打扰，per-user，selfhost 新能力；legacy 冻结不做）。
+  // 专用路由而非 /api/db 白名单：写入要参与者校验 + 部分更新合并，
+  // 通用引擎的整行 upsert 表达不了（见 prefs-search.ts 文件头）。
+  app.get('/api/conversation-prefs', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { rows } = await query(
+      `SELECT conversation_id, pinned, muted, updated_at
+       FROM conversation_prefs WHERE user_id = ?`,
+      [user.uid],
+    );
+    return reply.send({
+      data: rows.map((r: any) => ({
+        conversation_id: r.conversation_id,
+        pinned: Number(r.pinned) === 1,
+        muted: Number(r.muted) === 1,
+        updated_at: r.updated_at,
+      })),
+      error: null,
+    });
+  });
+
+  app.post('/api/conversation-prefs', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const body = (req.body ?? {}) as {
+      conversation_id?: unknown;
+      pinned?: unknown;
+      muted?: unknown;
+    };
+    const convId = typeof body.conversation_id === 'string' ? body.conversation_id : '';
+    if (!convId) return reply.code(400).send({ error: '缺少 conversation_id' });
+    const hasPinned = body.pinned !== undefined;
+    const hasMuted = body.muted !== undefined;
+    if (!hasPinned && !hasMuted) {
+      return reply.code(400).send({ error: '至少传 pinned / muted 之一' });
+    }
+    const pinnedIn = hasPinned ? normalizePrefFlag(body.pinned) : null;
+    const mutedIn = hasMuted ? normalizePrefFlag(body.muted) : null;
+    if ((hasPinned && pinnedIn === null) || (hasMuted && mutedIn === null)) {
+      return reply.code(400).send({ error: 'pinned / muted 必须是布尔值' });
+    }
+    // 参与者校验：不能给不属于自己的会话写偏好（也避免存在性预言机，统一 403 文案）
+    const conv = await query(
+      'SELECT id, user1_id, user2_id FROM conversations WHERE id = ? LIMIT 1',
+      [convId],
+    );
+    if (!isConversationParticipant(conv.rows[0], user.uid)) {
+      return reply.code(403).send({ error: '会话不存在或不属于你' });
+    }
+    // 部分更新合并：未传字段保留现值（无现行则 0），再整行 upsert。
+    const cur = await query<{ pinned: number; muted: number }>(
+      'SELECT pinned, muted FROM conversation_prefs WHERE user_id = ? AND conversation_id = ? LIMIT 1',
+      [user.uid, convId],
+    );
+    const pinned = pinnedIn ?? Number(cur.rows[0]?.pinned ?? 0);
+    const muted = mutedIn ?? Number(cur.rows[0]?.muted ?? 0);
+    const nowIso = new Date().toISOString();
+    await query(
+      `INSERT INTO conversation_prefs (user_id, conversation_id, pinned, muted, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, conversation_id) DO UPDATE SET
+         pinned = EXCLUDED.pinned, muted = EXCLUDED.muted, updated_at = EXCLUDED.updated_at`,
+      [user.uid, convId, pinned, muted, nowIso],
+    );
+    return reply.send({
+      data: { conversation_id: convId, pinned: pinned === 1, muted: muted === 1, updated_at: nowIso },
+      error: null,
+    });
+  });
+
+  // 消息搜索（服务端查询）：仅本人参与会话，排除已撤回 / 本人软删或隐藏 /
+  // 本人已删会话 / 暗号回执信号；关键词 LIKE 转义按字面匹配，限流 + 结果封顶。
+  // 选服务端而非本地：本地只有消息快照缓存（每会话上限 100 条）且多设备
+  // 不一致，搜不全历史；服务端是唯一全量真源，且权限口径与列表 RPC 一致。
+  app.post('/api/messages/search', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const body = (req.body ?? {}) as { keyword?: unknown; limit?: unknown };
+    const keyword = typeof body.keyword === 'string' ? body.keyword.trim() : '';
+    if (!keyword) return reply.code(400).send({ error: '缺少 keyword' });
+    if (keyword.length > 64) return reply.code(400).send({ error: '关键词过长（上限 64 字）' });
+    // 限流：LIKE 全表扫描是放大器，每用户 30 次/分钟足够正常打字防抖搜索
+    if (!(await hitRateLimit(`msg-search:${user.uid}`, 30, 60_000))) {
+      return reply.code(429).send({ error: '搜索过于频繁，请稍后再试' });
+    }
+    const limit = normalizeSearchLimit(body.limit);
+    const pattern = `%${escapeLikePattern(keyword)}%`;
+    // ILIKE：PG 不区分大小写；D1 通道由 pool.ts 翻译为 LIKE（SQLite 对
+    // ASCII 默认不区分大小写），两边语义一致。content 截 4000 字防超长
+    // 消息把结果集撑爆，片段由 buildSearchSnippet 在应用层截取。
+    const { rows } = await query(
+      `SELECT m.id, m.conversation_id, m.sender_id, m.content_type, m.created_at,
+              substr(m.content, 1, 4000) AS content,
+              CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END AS peer_id,
+              p.nickname AS peer_nickname, p.username AS peer_username
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       LEFT JOIN profiles p
+         ON p.id = CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END
+       WHERE (c.user1_id = ? OR c.user2_id = ?)
+         AND m.revoked_at IS NULL
+         AND m.content_type IN ('text', 'emoji', 'file')
+         AND m.content NOT LIKE 'where_ack:%'
+         AND NOT EXISTS (SELECT 1 FROM message_deletes md
+           WHERE md.message_id = m.id AND md.user_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM message_visibility mv
+           WHERE mv.message_id = m.id AND mv.user_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM conversation_deletes cd
+           WHERE cd.conversation_id = c.id AND cd.user_id = ?)
+         AND m.content ILIKE ? ESCAPE '\\'
+       ORDER BY m.created_at DESC
+       LIMIT ${limit + 1}`,
+      [user.uid, user.uid, user.uid, user.uid, user.uid, user.uid, user.uid, pattern],
+    );
+    const truncated = rows.length > limit;
+    const items = rows.slice(0, limit).map((r: any) => ({
+      id: r.id,
+      conversation_id: r.conversation_id,
+      sender_id: r.sender_id,
+      content_type: r.content_type,
+      created_at: r.created_at,
+      peer_id: r.peer_id,
+      peer_nickname: r.peer_nickname ?? null,
+      peer_username: r.peer_username ?? null,
+      snippet: buildSearchSnippet(String(r.content ?? ''), keyword),
+    }));
+    return reply.send({ data: { items, truncated }, error: null });
   });
 
   // 合并轮询：一次请求同时返回「对方新消息」+「状态变更（自己回执 + 对方撤回）」

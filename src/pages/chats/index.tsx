@@ -4,7 +4,7 @@ import { useChatsStore, invalidateInflightFetch } from '@/store/chats-store';
 import { useAuthStore } from '@/store/auth-store';
 import { redirectToLogin } from '@/lib/redirect-to-login';
 import { isAuthReady } from '@/lib/auth-ready';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useProfilesStore } from '@/store/profiles-store';
 import { getWindowInfo } from '@/lib/system-info';
@@ -21,10 +21,12 @@ import {
   resumeGuard,
   startGuard,
 } from '@/lib/page-guard';
-import { supabase } from '@/supabase/client';
+import { supabase, isSelfhost } from '@/supabase/client';
 import type { LoginWindow, Profile, PeerLoginStats } from '@/api/profiles';
 import { fetchPeerLoginStatsBatch } from '@/api/profiles';
 import type { ConversationWithPeer } from '@/api/conversations';
+import { fetchConversationPrefs, setConversationPref } from '@/api/conversations';
+import { searchMessages, type MessageSearchHit } from '@/api/messages';
 import { isPeerOnline, formatLastSeen } from '@/lib/online-status';
 import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSince, flushPendingPresence, presenceDotColor, presenceDotColors } from '@/lib/presence';
 import { formatLoginDetailTime, toIso } from '@/lib/login-time';
@@ -34,7 +36,7 @@ import PrivacyShield from '@/components/privacy-shield';
 import SignedImage from '@/components/signed-image';
 import { isShieldArmed, getArmedRoute, disarmShield } from '@/lib/shield-state';
 import { logDbg, logWarn, logErr } from '@/lib/logger';
-import { clearChatsTabBadge, sumUnread, syncChatsTabBadge } from '@/lib/tabbar-badge';
+import { clearChatsTabBadge, syncChatsTabBadge } from '@/lib/tabbar-badge';
 import ErrorBoundary from '@/components/error-boundary';
 import OfflineBar from '@/components/offline-bar';
 import { useThemeClass, useResolvedTheme } from '@/store/theme-store';
@@ -65,6 +67,18 @@ const ChatsPage = () => {
   const [pickerBusy, setPickerBusy] = useState(false);
   // 会话列表本地搜索（按对方昵称/用户名过滤，不发网络请求）
   const [listKeyword, setListKeyword] = useState('');
+  // 会话偏好（置顶/免打扰）本页独立维护一份：listConversations 已把偏好
+  // 合并进会话行，但 chats-store 的指纹去重不含 pinned/muted，单独切换
+  // 免打扰（或已在首位的会话置顶）时列表行不会被 set 刷新——靠这里的
+  // 独立拉取 + 切换时本地即时更新保证排序/标识/角标立刻收敛，他设备
+  // 切换由 30s 轮询 + 列表刷新触发的拉取收敛。legacy 冻结：不拉取、入口隐藏。
+  const [prefMap, setPrefMap] = useState<Map<string, { pinned: boolean; muted: boolean }>>(new Map());
+  // 消息搜索（selfhost 服务端）：与会话本地过滤共用同一搜索框，结果分区展示
+  const [msgHits, setMsgHits] = useState<MessageSearchHit[]>([]);
+  const [msgTruncated, setMsgTruncated] = useState(false);
+  const [msgSearching, setMsgSearching] = useState(false);
+  const [msgSearchError, setMsgSearchError] = useState('');
+  const msgSearchSeqRef = useRef(0);
   const hiddenClickTimerRef = useRef<any>(null);
   const pollingTimerRef = useRef<any>(null); // 降级轮询计时器(仅 Realtime 订阅失败时启用)
   const realtimeChannelRef = useRef<any>(null); // conversations 表 Realtime 通道（didShow 建、didHide 退）
@@ -419,14 +433,83 @@ const ChatsPage = () => {
   //
   // 【为什么不需要 useDidHide 里清】角标反映的是「服务端真实未读数」，切后台/离开页面
   // 都不改变这个事实，清了反而会让用户切回来时看到角标闪一下。
+  // 合并偏好后的会话列表（渲染/排序/角标统一口径）：prefMap 有条目以它为准
+  // （含显式 false），无条目回退会话行自带字段（首帧/拉取失败降级）。
+  const mergedConversations = useMemo(() => {
+    const merged = conversations.map((c) => {
+      const pref = prefMap.get(c.id);
+      if (!pref) return c;
+      return { ...c, pinned: pref.pinned || undefined, muted: pref.muted || undefined };
+    });
+    // 置顶优先，组内保持原 last_message_at 倒序（稳定排序）
+    return merged.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+  }, [conversations, prefMap]);
+
   useEffect(() => {
     if (!user) {
       clearChatsTabBadge();
       return;
     }
-    const total = sumUnread(conversations);
+    // 免打扰会话未读不计入全局角标（列表内仍显示灰色数字徽章）
+    const total = mergedConversations.reduce(
+      (sum, c) => sum + (c.muted ? 0 : (c.unread_count ?? 0)),
+      0,
+    );
     syncChatsTabBadge(total);
-  }, [conversations, user]);
+  }, [mergedConversations, user]);
+
+  // 偏好拉取：列表变化后防抖拉一次 + 30s 轮询（他设备切换收敛）。
+  // 拉取失败 fetchConversationPrefs 自降级为空，合并时回退会话行字段，不清标识。
+  useEffect(() => {
+    if (!isSelfhost || !user?.id) return;
+    let cancelled = false;
+    const load = () => {
+      void fetchConversationPrefs().then((rows) => {
+        if (cancelled || rows.length === 0) return;
+        setPrefMap(new Map(rows.map((r) => [r.conversation_id, { pinned: r.pinned, muted: r.muted }])));
+      });
+    };
+    const timer = setTimeout(load, 300);
+    const interval = setInterval(load, 30_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+  }, [user?.id, conversations]);
+
+  // 消息搜索：关键词防抖 400ms 打服务端；序号守卫防旧响应覆盖新关键词结果。
+  // legacy 不发请求（入口文案也不承诺消息搜索），只保留会话本地过滤。
+  useEffect(() => {
+    const keyword = listKeyword.trim();
+    const seq = ++msgSearchSeqRef.current;
+    if (!isSelfhost || !keyword || !user?.id) {
+      setMsgHits([]);
+      setMsgTruncated(false);
+      setMsgSearching(false);
+      setMsgSearchError('');
+      return;
+    }
+    setMsgSearching(true);
+    const timer = setTimeout(() => {
+      void searchMessages(keyword)
+        .then((r) => {
+          if (msgSearchSeqRef.current !== seq) return;
+          setMsgHits(r.items);
+          setMsgTruncated(r.truncated);
+          setMsgSearchError('');
+        })
+        .catch((e) => {
+          if (msgSearchSeqRef.current !== seq) return;
+          setMsgHits([]);
+          setMsgSearchError((e as Error)?.message || '消息搜索失败');
+        })
+        .finally(() => {
+          if (msgSearchSeqRef.current === seq) setMsgSearching(false);
+        });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [listKeyword, user?.id]);
 
   // 页面隐藏时:记录 hide 时刻 + 仅停表（保留起点供后台切回补判），清理轮询
   useDidHide(() => {
@@ -825,13 +908,55 @@ const ChatsPage = () => {
     }, 10000); // 每10秒轮询一次
   };
 
-  // 长按菜单
-  const handleLongPress = useCallback((item: { id: string; peer: { nickname: string | null; username: string | null } }) => {
+  // 长按菜单：selfhost 含置顶/免打扰切换（legacy 冻结只保留删除会话）。
+  // itemList 最多 3 项，远低于 showActionSheet 的 6 项上限，可安全使用。
+  const handleLongPress = useCallback((item: ConversationWithPeer) => {
     const name = getDisplayName(item.peer.nickname, item.peer.username);
+    const actions: Array<'pin' | 'mute' | 'delete'> = isSelfhost
+      ? ['pin', 'mute', 'delete']
+      : ['delete'];
+    const itemList = actions.map((a) =>
+      a === 'pin'
+        ? (item.pinned ? '取消置顶' : '置顶会话')
+        : a === 'mute'
+          ? (item.muted ? '取消免打扰' : '消息免打扰')
+          : '删除会话',
+    );
+    const togglePref = async (kind: 'pin' | 'mute') => {
+      const next = kind === 'pin' ? { pinned: !item.pinned } : { muted: !item.muted };
+      try {
+        const saved = await setConversationPref(item.id, next);
+        // 本地即时更新（store 指纹不含偏好，单靠刷新列表可能不触发 set）
+        setPrefMap((prev) => {
+          const map = new Map(prev);
+          map.set(item.id, { pinned: saved.pinned, muted: saved.muted });
+          return map;
+        });
+        logDbg(`[chats] ✅ 会话偏好已更新 ${item.id} pinned=${saved.pinned} muted=${saved.muted}`);
+        Taro.showToast({
+          title: kind === 'pin'
+            ? (saved.pinned ? '已置顶' : '已取消置顶')
+            : (saved.muted ? '已开启免打扰' : '已取消免打扰'),
+          icon: 'success',
+          duration: 1500,
+        });
+        // 后台刷新列表让服务端顺序/缓存快照与本地一致（失败不回滚已保存的偏好）
+        void fetchConversations(true);
+      } catch (e) {
+        logErr('[chats] ❌ 更新会话偏好失败:', e);
+        Taro.showToast({ title: (e as Error).message || '设置失败', icon: 'none', duration: 3000 });
+      }
+    };
     Taro.showActionSheet({
-      itemList: ['删除会话'],
+      itemList,
       success: async (res) => {
-        if (res.tapIndex === 0) {
+        const action = actions[res.tapIndex];
+        bumpGuard(genRef.current);
+        if (action === 'pin' || action === 'mute') {
+          await togglePref(action);
+          return;
+        }
+        if (action === 'delete') {
           logDbg('[chats] 准备软删除会话（仅对本方隐藏）:', item.id, '对方:', name);
           Taro.showModal({
             title: '确认删除',
@@ -861,7 +986,7 @@ const ChatsPage = () => {
     });
     logDbg('[chats] 🏷️ 长按菜单打开, 视为用户操作, 重置 120 秒起点');
     bumpGuard(genRef.current);
-  }, [deleteConversation]);
+  }, [deleteConversation, fetchConversations]);
 
   const handleOpenChat = useCallback((item: { id: string; peer: { id: string; nickname: string | null; username: string | null } }) => {
     const peerName = encodeURIComponent(getDisplayName(item.peer.nickname, item.peer.username));
@@ -918,8 +1043,8 @@ const ChatsPage = () => {
 
   const listKeywordLower = listKeyword.trim().toLowerCase();
   const displayedConversations = !listKeywordLower
-    ? conversations
-    : conversations.filter((item) => {
+    ? mergedConversations
+    : mergedConversations.filter((item) => {
         const peerId = item.user1_id === user?.id ? item.user2_id : item.user1_id;
         const peer = item.peer || profileById[peerId];
         return (
@@ -996,7 +1121,7 @@ const ChatsPage = () => {
             value={listKeyword}
             confirmType="search"
             onInput={(e) => { setListKeyword(e.detail.value); bumpGuard(genRef.current); }}
-            placeholder="搜索会话（昵称 / 用户名）"
+            placeholder={isSelfhost ? '搜索会话 / 消息' : '搜索会话（昵称 / 用户名）'}
             placeholderClass="text-muted-foreground"
           />
         </View>
@@ -1027,9 +1152,13 @@ const ChatsPage = () => {
             <Text className="text-primary-foreground font-medium">新建会话</Text>
           </View>
         </View>
-      ) : displayedConversations.length === 0 ? (
+      ) : displayedConversations.length === 0 && msgHits.length === 0 && !msgSearching ? (
         <View className="flex flex-col items-center justify-center py-20">
-          <Text className="text-muted-foreground">没有匹配「{listKeyword.trim()}」的会话</Text>
+          <Text className="text-muted-foreground">
+            {msgSearchError
+              ? `消息搜索失败：${msgSearchError}`
+              : `没有匹配「${listKeyword.trim()}」的${isSelfhost ? '会话或消息' : '会话'}`}
+          </Text>
         </View>
       ) : (
         <View>
@@ -1086,7 +1215,7 @@ const ChatsPage = () => {
                     {(item.unread_count ?? 0) > 0 && (
                       <View
                         className="absolute bottom-0 right-0 rounded-full flex items-center justify-center px-1"
-                        style={{ backgroundColor: 'var(--destructive, #dc2626)', minWidth: '18px', height: '18px' }}
+                        style={{ backgroundColor: item.muted ? 'var(--muted-foreground, #9ca3af)' : 'var(--destructive, #dc2626)', minWidth: '18px', height: '18px' }}
                       >
                         <Text className="text-destructive-foreground leading-none" style={{ fontSize: '10px' }}>
                           {(item.unread_count ?? 0) > 99 ? '99+' : item.unread_count}
@@ -1131,6 +1260,12 @@ const ChatsPage = () => {
                     <View className="flex items-center justify-between">
                       <View className="flex items-center gap-2 min-w-0">
                         <Text className="text-foreground font-medium block truncate">{name}</Text>
+                        {item.pinned && (
+                          <View className="i-lucide-pin w-4 h-4 text-primary shrink-0" />
+                        )}
+                        {item.muted && (
+                          <View className="i-lucide-bell-off w-4 h-4 text-muted-foreground shrink-0" />
+                        )}
                         {/* 需求：对方刚由离线变为在线时，名字旁挂一枚小标签（几秒后自动消失）。
                             放在名字右侧而非整行浮层——不遮挡摘要/时间，也不影响任何点击热区。 */}
                         {justOnlineIds.has(peerId) && (
@@ -1257,6 +1392,53 @@ const ChatsPage = () => {
               </View>
             );
           })}
+          {/* 消息搜索结果区（selfhost 服务端）：与上方会话过滤结果分区共存，
+              点任意一条跳对应会话。搜索中/失败/截断都有明确状态，不与「无结果」混淆。 */}
+          {isSelfhost && listKeyword.trim() && (
+            <View>
+              <View className="px-4 py-2 bg-secondary border-b border-border">
+                <Text className="text-muted-foreground text-xs">
+                  {msgSearching
+                    ? '正在搜索消息…'
+                    : msgSearchError
+                      ? `消息搜索失败：${msgSearchError}`
+                      : `消息（${msgHits.length}${msgTruncated ? '+，仅显示最近' : ''}）`}
+                </Text>
+              </View>
+              {msgHits.map((hit) => {
+                const peerName = getDisplayName(hit.peer_nickname, hit.peer_username);
+                return (
+                  <View
+                    key={hit.id}
+                    className="flex items-center gap-3 px-4 py-3 bg-card border-b border-border active:bg-muted"
+                    onClick={() => {
+                      bumpGuard(genRef.current);
+                      Taro.navigateTo({
+                        url: '/pages/chat/index?conversationId=' + hit.conversation_id
+                          + '&peerId=' + hit.peer_id
+                          + '&peerName=' + encodeURIComponent(peerName),
+                      });
+                    }}
+                  >
+                    <View className="w-10 h-10 rounded-full bg-secondary flex items-center justify-center shrink-0">
+                      <Text className="text-secondary-foreground text-base">{peerName.charAt(0)}</Text>
+                    </View>
+                    <View className="flex-1 min-w-0">
+                      <View className="flex items-center justify-between">
+                        <Text className="text-foreground font-medium block truncate">{peerName}</Text>
+                        <Text className="text-muted-foreground text-xs shrink-0 ml-2">
+                          {formatTime(hit.created_at)}
+                        </Text>
+                      </View>
+                      <Text className="text-muted-foreground text-sm truncate block mt-1">
+                        {hit.content_type === 'file' ? `[文件] ${hit.snippet}` : hit.snippet}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </View>
       )}
 

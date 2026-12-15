@@ -1,6 +1,7 @@
 import { supabase } from '@/supabase/client';
 import type { Database } from '@/supabase/types';
 import { logDbg, logWarn, logErr } from '../lib/logger';
+import { selfhostRequest } from './selfhost-request';
 
 export type Message = Database['public']['Tables']['messages']['Row'];
 export type MessageInsert = Database['public']['Tables']['messages']['Insert'];
@@ -803,4 +804,36 @@ export async function deleteAllMessages(
       .insert(newDeletes);
     if (error) throw new Error(`清空聊天记录失败: ${error.message}`);
   }
+}
+
+/** 消息搜索单条结果（服务端片段，不回全量 content） */
+export interface MessageSearchHit {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  content_type: string;
+  created_at: string;
+  peer_id: string;
+  peer_nickname: string | null;
+  peer_username: string | null;
+  snippet: string;
+}
+
+/**
+ * 消息搜索（selfhost 服务端查询，legacy 冻结不做、入口隐藏）。
+ * 为什么服务端而非本地：本地只有每会话上限 100 条的快照缓存且多设备
+ * 不一致，搜不全历史；服务端是全量真源，权限口径（仅本人参与、排除
+ * 撤回/软删/隐藏）与会话列表 RPC 一致。关键词服务端 LIKE 转义字面匹配，
+ * 限流与结果上限也在服务端。失败抛错由 UI 提示（区别于「无结果」）。
+ */
+export async function searchMessages(
+  keyword: string,
+  limit = 30,
+): Promise<{ items: MessageSearchHit[]; truncated: boolean }> {
+  const data = await selfhostRequest<{ items: MessageSearchHit[]; truncated: boolean }>(
+    '/api/messages/search',
+    'POST',
+    { keyword, limit },
+  );
+  return { items: Array.isArray(data?.items) ? data.items : [], truncated: !!data?.truncated };
 }

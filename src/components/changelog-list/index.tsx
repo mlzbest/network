@@ -128,12 +128,12 @@ export default function ChangelogList({
             {/* 列表只含有改动说明的版本，title/items 必然存在；仍做兜底防数据异常时渲染空白 */}
             {entry.title ? (
               <>
-                <Text className="text-foreground text-xs mt-1 leading-relaxed">{entry.title}</Text>
+                <Text className="text-foreground text-sm mt-1 leading-relaxed">{entry.title}</Text>
                 <View className="mt-1 space-y-1">
                   {(entry.items ?? []).map((it) => (
                     <View key={it} className="flex flex-row items-start">
                       <Text className="text-muted-foreground text-xs mr-1 leading-relaxed">·</Text>
-                      <Text className="text-muted-foreground text-xs flex-1 leading-relaxed">{it}</Text>
+                      <Text className="text-muted-foreground text-sm flex-1 leading-relaxed">{it}</Text>
                     </View>
                   ))}
                 </View>
@@ -142,7 +142,7 @@ export default function ChangelogList({
               /* 占位条目：由 withCurrentVersionPlaceholder 用「关于」行的真实发布号补在顶部。
                  它没有改动说明（微信不提供历史发布记录接口，文案无法自动获取），
                  必须给一句轻量说明，否则用户会以为这条是界面坏了、内容丢了。 */
-              <Text className="block text-muted-foreground text-xs mt-1 leading-relaxed">
+              <Text className="block text-muted-foreground text-sm mt-1 leading-relaxed">
                 本次发布未记录改动说明。
               </Text>
             )}
@@ -152,7 +152,7 @@ export default function ChangelogList({
       </View>
 
       {expanded && (
-        <Text className="text-xs text-muted-foreground mt-3 leading-relaxed">
+        <Text className="text-sm text-muted-foreground mt-3 leading-relaxed">
           以上按版本从新到旧排列；「当前版本」标记对应上方「关于」显示的版本，V60–V75 为旧纪元归档记录。
         </Text>
       )}

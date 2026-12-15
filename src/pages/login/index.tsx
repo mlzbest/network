@@ -470,7 +470,7 @@ export default function LoginPage() {
         <View className="i-mdi-wechat w-5 h-5 text-wechat" />
         <Text className="text-foreground font-medium">微信一键登录</Text>
       </View>
-      <Text className="text-xs text-muted-foreground mt-2 text-center leading-relaxed">
+      <Text className="text-sm text-muted-foreground mt-2 text-center leading-relaxed">
         首次微信登录将创建新账号，与用户名密码账号相互独立、数据不互通
       </Text>
 

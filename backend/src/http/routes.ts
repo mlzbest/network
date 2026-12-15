@@ -166,6 +166,13 @@ export async function registerCoreRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // 公开读（头像 / 缩略图 / 聊天媒体）
+  // 注意：本端点不支持图片 transform 参数（width/height/resize 一律忽略、
+  // 原样返回原图）——Workers 无图片编解码库，CF Images/Resizing 需付费
+  // 开通；前端 thumb-url 的 transform 只在 legacy Supabase 生效，selfhost
+  // 下 getPublicUrl 适配器直接丢弃 transform。缩略图正解是上传时前端
+  // canvas 双传小图（见任务评估），不要在这里假装缩放。签名只绑
+  // bucket+path+exp，未来若加 transform 必须把参数纳入签名与缓存键，
+  // 且 Range 请求与缩放结果不兼容（缩放响应只能 200 全量）。
   app.get('/api/storage/public/*', async (req, reply) => {
     const wildcard = (req.params as any)['*'] as string;
     // 形如 /api/storage/public/<bucket>/<path...>

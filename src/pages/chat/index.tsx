@@ -1,4 +1,4 @@
-import { View, Text, Input, ScrollView, Image, Form, Button } from '@tarojs/components';
+import { View, Text, Textarea, ScrollView, Image, Form, Button } from '@tarojs/components';
 import Taro, { useRouter, useDidShow, useDidHide } from '@tarojs/taro';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useMessagesStore, msgCacheKeyOf } from '@/store/messages-store';
@@ -38,9 +38,8 @@ import type { LoginWindow, PeerLoginStats } from '@/api/profiles';
 import { useProfilesStore } from '@/store/profiles-store';
 import { getWindowInfo } from '@/lib/system-info';
 import type { Message } from '@/api/messages';
-import { canRevoke } from '@/api/messages';
 import ChatMessageRow from '@/components/chat-message-row';
-import { useThemeClass, useResolvedTheme, useThemeStore } from '@/store/theme-store';
+import { useThemeClass, useResolvedTheme } from '@/store/theme-store';
 import {
   abandonGuard,
   bumpGuard,
@@ -60,20 +59,8 @@ import { reportPresence, resolvePresence, formatPresenceLabel, formatPresenceSin
 import { WHERE_WAIT_TIMEOUT_MS, isWhereText, whereStatusLabel, type WhereWaitStatus } from '@/lib/where-status';
 import { formatLoginDetailTime, toIso } from '@/lib/login-time';
 import { markChatExit, readChatExit, readSecretEntry } from '@/lib/secret-entry';
-import { transcribeVoice } from '@/api/asr';
-import { startWechatAsr, hasWechatAsr } from '@/lib/wechat-asr';
-import type { WechatAsrSession } from '@/lib/wechat-asr';
-import { readTranscript, readTranscripts, writeTranscript } from '@/lib/voice-transcript-cache';
-import {
-  TRANSCRIPT_FONT_CLASS,
-  TRANSCRIPT_FONT_LABEL,
-  readExpandedIds,
-  readTranscriptFontScale,
-  writeExpandedIds,
-  writeTranscriptFontScale,
-} from '@/lib/transcript-ui-prefs';
-import type { TranscriptFontScale } from '@/lib/transcript-ui-prefs';
-import { readRecentEmojis, pushRecentEmoji } from '@/lib/recent-emojis';
+import { writeTranscript } from '@/lib/voice-transcript-cache';
+import { TRANSCRIPT_FONT_CLASS, TRANSCRIPT_FONT_LABEL } from '@/lib/transcript-ui-prefs';
 import LoginDetailSheet from '@/components/login-detail-sheet';
 import StepsCompareCard from '@/components/steps-compare-card';
 import { logDbg, logWarn, logErr } from '@/lib/logger';
@@ -86,12 +73,21 @@ import {
   TYPING_IDLE_MS,
   MAX_CHAT_IMAGES,
   INPUT_ROW_HEIGHT,
+  TEXTAREA_LINE_H,
+  TEXTAREA_MAX_H,
   EMOJI_PANEL_H,
   EMOJI_ACTION_BAR_H,
   CHAT_EMOJIS,
 } from './constants';
 import { formatTime, dateKey, formatDateHeader, quoteSummary } from './format';
 import SignedChatImage from './components/signed-chat-image';
+import { useChatDraft } from './hooks/use-chat-draft';
+import { useEmojiPanel } from './hooks/use-emoji-panel';
+import { useVoiceTranscript } from './hooks/use-voice-transcript';
+import { useVoicePlayer } from './hooks/use-voice-player';
+import { useVoiceRecorder } from './hooks/use-voice-recorder';
+import { useMessageSelection } from './hooks/use-message-selection';
+import { useExitTripleClick } from './hooks/use-exit-triple-click';
 import SelectModeToolbar from './components/select-mode-toolbar';
 
 // ===== where 指令（暗号）=====
@@ -132,30 +128,7 @@ export default function ChatPage() {
   const imageProgress = useMessagesStore((s) => s.imageProgress);
   const setImageProgress = useMessagesStore((s) => s.setImageProgress);
   const clearImageProgress = useMessagesStore((s) => s.clearImageProgress);
-  const [inputValue, setInputValue] = useState('');
-  // 输入草稿按「用户+会话」存本地：切会话/被守卫踢回/切后台不丢，发送清空即删。
-  const draftKey = user?.id && conversationId ? `chat_draft_${user.id}_${conversationId}` : '';
-  const draftHydratedRef = useRef('');
-  useEffect(() => {
-    if (!draftKey || draftHydratedRef.current === draftKey) return;
-    draftHydratedRef.current = draftKey;
-    try {
-      const saved = Taro.getStorageSync(draftKey);
-      if (typeof saved === 'string' && saved) {
-        setInputValue((prev) => (prev ? prev : saved));
-      }
-    } catch { /* ignore */ }
-  }, [draftKey]);
-  useEffect(() => {
-    if (!draftKey || draftHydratedRef.current !== draftKey) return;
-    const timer = setTimeout(() => {
-      try {
-        if (inputValue) Taro.setStorageSync(draftKey, inputValue);
-        else Taro.removeStorageSync(draftKey);
-      } catch { /* ignore */ }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [inputValue, draftKey]);
+  const { inputValue, setInputValue } = useChatDraft(user?.id, conversationId);
   /**
    * 输入框光标位置（表情插入用）。
    * ⚠️ 微信 Input 的 `selectionStart` 只在 onInput / onBlur 等事件里回传，没有「随时读取」的 API，
@@ -164,35 +137,14 @@ export default function ChatPage() {
    */
   const [inputSelection, setInputSelection] = useState<number | null>(null);
   const [inputFocus, setInputFocus] = useState(false); // 默认不聚焦,用户点击后才聚焦
-  const inputRef = useRef<any>(null); // Input ref,用于强制聚焦
-  const [scrollTop, setScrollTop] = useState(0);
-  const [showEmojiPanel, setShowEmojiPanel] = useState(false);
+  const inputRef = useRef<any>(null); // Textarea ref,用于强制聚焦
   /**
-   * 最近使用过的表情（最新的在前，最多 6 个 = 面板顶部一行）。
-   * ⚠️ 按 uid 隔离存储（见 `@/lib/recent-emojis`）：表情使用习惯是个人数据，
-   *    换账号后看到上一个人的最近表情属于串号。
-   * ⚠️ 初值给空数组而不是同步读存储：`user` 在首帧可能还没就绪，
-   *    真正的 hydrate 放在下方依赖 `user?.id` 的 effect 里。
+   * 多行输入框当前文本高度（px，onLineChange 回报，钳在 1~5 行）。
+   * 只驱动键盘预算里输入栏的增量扣减（见下方 bottomStackH 算术）；
+   * H5 端 onLineChange 可能不触发，此时恒为单行高、预算退化为旧单行口径，不遮挡。
    */
-  const [recentEmojis, setRecentEmojis] = useState<string[]>([]);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingDuration, setRecordingDuration] = useState(0);
-  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
-  // ===== 语音转文字（仅本机可见，结果落本地缓存，不写回 messages）=====
-  /** 已识别出的文字：msgId → text（含冷启动从缓存 hydrate 的历史结果） */
-  const [transcripts, setTranscripts] = useState<Record<string, string>>({});
-  /** 正在识别的消息 id（同一时刻只允许一条在跑，避免连点重复请求） */
-  const [transcribingId, setTranscribingId] = useState<string | null>(null);
-  /** 已展开转写文本的消息 id 集合（默认折叠，点一下才显示；用户手动开合过则跨会话记忆） */
-  const [expandedTranscripts, setExpandedTranscripts] = useState<Set<string>>(new Set());
-  /** 转写正文字号档位（全局偏好，进页时从本地读一次） */
-  const [transcriptFont, setTranscriptFont] = useState<TranscriptFontScale>('base');
-  /** 剪贴板被拒时的降级：页面内可选中文本弹层内容（非空即显示） */
-  const [transcriptCopyText, setTranscriptCopyText] = useState('');
-  const [hiddenClickCount, setHiddenClickCount] = useState(0);
-  // 顶部「聊天对象名称」连点计数（连续3次单向 reLaunch 回 ping 页）
-  const [nameClickCount, setNameClickCount] = useState(0);
-  const nameClickTimerRef = useRef<any>(null);
+  const [composerTextH, setComposerTextH] = useState(TEXTAREA_LINE_H);
+  const [scrollTop, setScrollTop] = useState(0);
   /**
    * 名称文字实测宽度（px）：在线圆点与「3 连点返回」热区都必须贴着名字右缘，
    * 而名字长度随昵称变化，故用 onLayout 量出真实宽度后按 px 定位。
@@ -203,34 +155,6 @@ export default function ChatPage() {
   // 组件内只持有本实例代次号（旧实例补跑一律静默忽略，防误踢新页面）。
   const genRef = useRef(0);
   const keyboardOffset = useKeyboardOffset();
-  // 转写块的字号是全局偏好：进页读一次（useState 初值只在挂载时取，此处用 effect 兼容热重载场景）
-  useEffect(() => {
-    setTranscriptFont(readTranscriptFontScale());
-  }, []);
-  // 最近表情按 uid 隔离：必须等 user 就绪后再读，否则读到的是空 key 下的记录。
-  // ⚠️ 依赖 user?.id 而不是空数组：冷启动时 user 由过渡态切到真实账号会换 id，
-  //    此时要重新 hydrate，否则会一直显示上一个账号的最近表情。
-  useEffect(() => {
-    const list = readRecentEmojis(user?.id);
-    setRecentEmojis(list);
-    logDbg(`[chat] 😊 最近表情已加载: ${list.length} 个`);
-  }, [user?.id]);
-  const recorderManagerRef = useRef<any>(null);
-  /**
-   * 录音格式降级档位（onError 只注册一次，必须用 ref 承载跨回调状态）：
-   * 0 = wav 优先（百度原生接受，PCM 无编码兼容问题）
-   * 1 = 本机 wav 不可用 → m4a
-   * 2 = m4a 也不可用/被忽略 → mp3（保底能发出去，但百度不接受 mp3，仅影响转文字）
-   */
-  const formatTierRef = useRef(0);
-  /** 当前录音器实际使用的格式：onError 降级与上传扩展名反解都以此为准 */
-  const recordFormatRef = useRef<'wav' | 'm4a' | 'mp3'>('wav');
-  // 本次录音的「微信同声传译」识别句柄（免密通道）：录音开始时创建、onStop 时取最终文本落本机缓存。
-  // 用 ref 而非 state——识别中间结果不参与渲染，避免每次回调都触发整列表重绘。
-  const wechatAsrRef = useRef<WechatAsrSession | null>(null);
-  const innerAudioContextRef = useRef<any>(null);
-  const recordingTimerRef = useRef<any>(null);
-  const hiddenClickTimerRef = useRef<any>(null);
   const pollingTimerRef = useRef<any>(null); // 轮询计时器(Realtime降级方案)
   const realtimeConnectedRef = useRef(false); // Realtime连接状态
   const lastPeerMsgAtRef = useRef(0);
@@ -243,11 +167,6 @@ export default function ChatPage() {
   // 当前批次的占位 tempId（供「已上传但决定不发送」的项清场，避免留下无载荷的红色重发壳）
   const activeImageTempIdsRef = useRef<string[]>([]);
   const [uploadSummary, setUploadSummary] = useState(''); // 输入区上方的进度文案（如「上传中 3/9」）
-  const [selectMode, setSelectMode] = useState(false); // 长按进入的多选删除模式
-  const [selectedIds, setSelectedIds] = useState<string[]>([]); // 已勾选的消息id
-  const longPressTimerRef = useRef<any>(null); // 长按计时器
-  const pendingLongPressRef = useRef<string | null>(null); // 长按已触发但抬手click未消费的消息id
-  const longPressFiredRef = useRef(false); // 本次触摸是否已触发长按
   const [replyTo, setReplyTo] = useState<Message | null>(null); // 正在引用回复的消息
   // 引用定位：点击引用块时把目标消息行 id 交给 ScrollView 的 scroll-into-view，
   // 由小程序原生完成精确滚动（自己按行高累加估算在图片/语音异步撑高时不可靠）。
@@ -257,7 +176,43 @@ export default function ChatPage() {
   const highlightTimerRef = useRef<any>(null);
   // 定位期间暂停「新消息自动滚底」跟随，避免刚定位过去就被下一条消息拽回底部
   const locatingRef = useRef(false);
-  const [nowTick, setNowTick] = useState(Date.now()); // 每分钟刷新一次,驱动撤回倒计时到期后的菜单项重算
+  const [nowTick, setNowTick] = useState(Date.now());
+  // ===== 无 JSX 逻辑 hooks（自本文件原样抽出，见 ./hooks/*；发送链路/滚动锚定/Realtime 仍在本页）=====
+  const onUserAction = useCallback(() => bumpGuard(genRef.current), []);
+  const onFocusInput = useCallback(() => setInputFocus(true), []);
+  const {
+    transcripts, transcribingId, expandedTranscripts, transcriptFont,
+    transcriptCopyText, setTranscriptCopyText,
+    handleTranscribe, toggleTranscript, cycleTranscriptFont, copyTranscript, applyAsrTranscript,
+  } = useVoiceTranscript({ messages, userId: user?.id, genRef, onUserAction });
+  const { showEmojiPanel, setShowEmojiPanel, recentEmojis, onPickEmoji } = useEmojiPanel({
+    userId: user?.id, inputValue, setInputValue, inputSelection, setInputSelection, onUserAction,
+  });
+  const { playingVoiceId, playVoice } = useVoicePlayer();
+  // 录音期免密识别落位：按 media_url 反查刚入库的语音行，文本只写本机缓存并默认展开
+  const onAsrTranscript = useCallback((mediaUrl: string, text: string) => {
+    if (!user?.id) return;
+    const row = useMessagesStore.getState().messages.find((m) => m.media_url === mediaUrl);
+    if (row) {
+      writeTranscript(user.id, row.id, text);
+      applyAsrTranscript(row.id, text);
+      logDbg(`[chat] 录音期免密识别已落缓存: ${text.length} 字`);
+    } else {
+      logWarn('[chat] 免密识别结果未能匹配到消息行，丢弃（不影响语音已发送）');
+    }
+  }, [user?.id, applyAsrTranscript]);
+  const { isRecording, recordingDuration, onStopRecording, onSendVoice } = useVoiceRecorder({
+    conversationId, sendMessage, fetchMessages, onUserAction, onFocusInput, onAsrTranscript,
+  });
+  const {
+    selectMode, selectedIds, exitSelectMode,
+    onMsgTouchStart, onMsgTouchMove, onMsgTouchEnd, onMsgTapInSelectMode,
+    handleToggleSelectAll, handleDeleteSelected,
+    pendingLongPressRef, longPressFiredRef, forwardImageRef, quoteSummaryRef, startWhereWaitRef,
+  } = useMessageSelection({
+    messages, userId: user?.id, nowTick, handleTranscribe, setReplyTo, onFocusInput, onUserAction, deleteMessage, revokeMessage,
+  });
+  const { handleNameTripleClick, handleHiddenClick } = useExitTripleClick();
   // 「在线/离线」是时间驱动的（心跳超时即离线），光靠资料更新不够——
   // 每 30 秒 tick 一次，让顶栏绿点与文案在无人改库时也能自动收敛（与会话列表同款机制）。
   const [onlineTick, setOnlineTick] = useState(0);
@@ -312,8 +267,6 @@ export default function ChatPage() {
   // H5 端图片放大查看器（Taro.previewImage 仅小程序支持，H5 降级为页面内遮罩弹层）。
   // urls 是本会话全部图片消息的 url 快照，index 为当前张——支持左右滑动翻看多图。
   const [zoomViewer, setZoomViewer] = useState<{ urls: string[]; index: number } | null>(null);
-  // 长按图片消息时暂存其 media_url，供操作菜单「发送图片给朋友」转发用
-  const longPressImageUrlRef = useRef('');
   /** 「发送我的位置」进行中：防止连点重复发出多条位置消息 */
   const [sendingMyLocation, setSendingMyLocation] = useState(false);
   /**
@@ -1050,21 +1003,37 @@ export default function ChatPage() {
   // 【为什么用 windowWidth/750 换算】小程序 rpx 以 750 为设计基准,rpx→px 需按屏宽折算,
   // 否则 px 值会被当成 rpx 使用,阈值判定整体偏移。
   const sysInfo = getWindowInfo();
-  const winW = sysInfo.windowWidth || 375;
-  const rpx2px = (rpx: number) => (winW / 750) * rpx;
-  const navH = statusBarHeight + rpx2px(88); // 顶部导航(状态栏避让 + py-3 上下12px + 图标行高约24px)
-  // 底部输入区固定高度(与 ScrollView style.height 的扣减值保持同源:未弹面板时共扣 228px,
-  // 其中导航占约 50px、安全区余量占约 48px,故输入区取 130px;表情面板态总扣 278px → 180px)
-  // 表情面板态：面板本体 240px + 底部操作栏（删除/发送）48px = 288px。
-  // ⚠️ 必须与下方面板渲染块的 `EMOJI_PANEL_H` / `EMOJI_ACTION_BAR_H` 严格同源，
-  //    两处不一致会让最新消息被面板遮住或下方留出空白。
-  const inputAreaH = showEmojiPanel ? EMOJI_PANEL_H + EMOJI_ACTION_BAR_H : 130;
+  /**
+   * ===== 键盘/面板/多行输入预算（全页只在此处补偿一次）=====
+   * 预算等式：顶栏预留 + 消息区 + 底部栈 = 视口高，
+   *   底部栈 bottomStackH = 有效键盘高 + 输入栏高 +（表情面板高）
+   *   消息区高 = 100vh − reserveBase − bottomStackH（ScrollView style.height 同源引用）
+   * ⚠️ adjustPosition=false：系统不自动上推页面，键盘只经本等式进入布局；
+   *    输入栏 fixed bottom、表情面板/上传条的 bottom 都只引用 bottomStackH 的分量，
+   *    不再各自加键盘高——同一键盘高在两处重复扣减会把消息区压没。
+   * ⚠️ 表情面板打开时有效键盘高清零单独预算：面板替代键盘占同一块底部空间，
+   *    若沿用收键盘前的残留 keyboardOffset，面板+键盘双扣，消息区被压掉近一半。
+   * 算术验算（单行输入，composerRowH=56，与旧版逐像素一致）：
+   *   无键盘：172 + 消息区 + 56 = 100vh → 消息区 100vh−228（旧值）
+   *   键盘 K：172 + 消息区 + (K+56) → 消息区 100vh−228−K（旧值）
+   *   表情面板：98 + 消息区 + (56+240+48) → 消息区 100vh−442（旧值，键盘清零）
+   *   5 行输入+键盘 K：172 + 消息区 + (K+152) → 比单行多扣 96（4 行增量），消息区保底 200
+   * reserveBase 两态不同（172/98）是历史留白口径（顶栏+安全区+底部留白），
+   * 本轮只统一等式、不改单行视觉，故原样保留。
+   */
+  const effectiveKeyboardOffset = showEmojiPanel ? 0 : keyboardOffset;
+  const composerRowH = INPUT_ROW_HEIGHT + Math.max(0, composerTextH - TEXTAREA_LINE_H);
+  const emojiPanelH = showEmojiPanel ? EMOJI_PANEL_H + EMOJI_ACTION_BAR_H : 0;
+  const bottomStackH = effectiveKeyboardOffset + composerRowH + emojiPanelH;
+  const reserveBase = showEmojiPanel ? 98 : 172;
+  const messageAreaH = (sysInfo.windowHeight || 667) - reserveBase - bottomStackH;
   // 渲染预计算：messageId/selected 改 Set O(1) 查询（此前每行 messages.some +
   // selectedIds.includes，打字触发整页渲染时 O(n²)）；dateKey 每条只算一次。
   const messageIdSet = useMemo(() => new Set(messages.map((m) => m.id)), [messages]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const messageDateKeys = useMemo(() => messages.map((m) => dateKey(m.created_at)), [messages]);
-  const viewportH = Math.max((sysInfo.windowHeight || 667) - keyboardOffset - navH - inputAreaH, 200);
+  // ScrollView 可视高度数值(px)，与 style.height 同源；onScroll 据此算「距底」，保底 200
+  const viewportH = Math.max(messageAreaH, 200);
 
   // 程序化滚底统一出口:递增计数器保证 scrollTop 同值也能触发更新,并登记「本次为程序滚动」
   const scrollToLatest = (delay = 0, tag = '默认') => {
@@ -1121,16 +1090,16 @@ export default function ChatPage() {
     Taro.showToast({ title: `已加载 ${added} 条历史消息`, icon: 'none' });
   };
 
-  // 键盘弹出/表情面板开合会改变 ScrollView 可视高度(见下方 style.height),
+  // 键盘弹出/表情面板开合/输入框增行都会改变 ScrollView 可视高度(见预算等式),
   // 变化后补滚一次,保证最新消息不被缩短的可视区遮挡。
   // 【强制跟随】点输入框弹键盘即代表要发言,即使刚在上翻历史也回到最新处,
-  // 否则会出现"敲完字看不到自己刚发的消息"。
+  // 否则会出现"敲完字看不到自己刚发的消息"。增行只在行数变化时触发，非逐字。
   useEffect(() => {
     if (messages.length === 0) return;
     atBottomRef.current = true;
     scrollToLatest(320, '可视区变高');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyboardOffset, showEmojiPanel]);
+  }, [keyboardOffset, showEmojiPanel, composerRowH]);
 
   const lastSendRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const onSendText = useCallback(async () => {
@@ -1252,266 +1221,6 @@ export default function ChatPage() {
   };
 
   // 初始化录音管理器
-  useEffect(() => {
-    if (Taro.getEnv() === Taro.ENV_TYPE.WEAPP) {
-      recorderManagerRef.current = Taro.getRecorderManager();
-      innerAudioContextRef.current = Taro.createInnerAudioContext();
-
-      recorderManagerRef.current.onStop((res: any) => {
-        setIsRecording(false);
-        setRecordingDuration(0);
-        if (recordingTimerRef.current) {
-          clearInterval(recordingTimerRef.current);
-        }
-
-        // ⚠️ 「无法发送语音」的直接根因之一：部分机型/基础库在极短录音、或录音被系统
-        // 打断时 onStop 回包 tempFilePath 为空串。旧代码不做任何校验，直接把空路径丢给
-        // 上传函数 → readFile fail → 用户只看到一句「发送失败」。这里显式拦截并给出
-        // 可读原因，同时打日志留证。
-        const rawPath = typeof res?.tempFilePath === 'string' ? res.tempFilePath : '';
-        logDbg(`[chat] 🎙️ 录音结束: path=${rawPath || '(空)'} duration=${res?.duration ?? '?'}ms`);
-        if (!rawPath) {
-          logWarn('[chat] ⚠️ onStop 未返回音频文件路径，终止发送');
-          Taro.showToast({ title: '没录到声音，请按住再说', icon: 'none' });
-          return;
-        }
-
-        // **以微信实际回包的文件名为准**（决定性一步）：部分安卓机型会**忽略** start 里请求的
-        // `format:'m4a'`，回包仍是 xxx.mp3。若继续按启动参数命名成 .m4a，云函数拿到的就是
-        // 「扩展名 m4a、内容 mp3」的假 m4a —— 百度识别必然报格式错误，用户永远转不出文字。
-        // 取路径末段并剥掉查询串（形如 `http://tmp/xxx.mp3?token=` 时 split('.').pop() 会脏）。
-        const baseName = decodeURIComponent(rawPath.split(/[?#]/)[0].split('/').pop() || '');
-        const realExt = /\.([a-z0-9]{2,4})$/i.exec(baseName)?.[1]?.toLowerCase() || '';
-        const uploadPath = rawPath;
-        if (realExt === 'wav' || realExt === 'm4a' || realExt === 'mp3') {
-          if (realExt !== recordFormatRef.current) {
-            logWarn(
-              `[chat] ⚠️ 录音回包实际格式(${realExt})与启动请求(${recordFormatRef.current})不一致，按实际格式命名`,
-            );
-            recordFormatRef.current = realExt;
-          }
-        } else if (realExt) {
-          // 未知后缀（如部分机型回 .aac/.amr）：保留原判定并打日志，避免把非法扩展名写进存储路径
-          logWarn(`[chat] ⚠️ 录音回包后缀(${realExt})不在支持列表，仍按启动格式(${recordFormatRef.current})命名`);
-        }
-
-        // 先取走本次录音的免密识别结果（同声传译插件），再交给上传流程。
-        // 必须在 handleUploadVoice 之前 finish()：插件 stop 后还会补发最后一包，
-        // 但为不阻塞发送我们只取当前累计值——漏掉半句可接受，卡住发送不可接受。
-        const asrText = wechatAsrRef.current ? wechatAsrRef.current.finish() : '';
-        wechatAsrRef.current = null;
-
-        // 上传语音文件
-        handleUploadVoice(uploadPath, res.duration ?? 0, asrText);
-      });
-
-      recorderManagerRef.current.onError((err: any) => {
-        const errMsg = String(err?.errMsg || err?.message || err || '');
-        logErr(`[chat] ❌ 录音错误: ${errMsg}`);
-        setIsRecording(false);
-        setRecordingDuration(0);
-        // 录音失败时同步撤掉识别会话，避免残留句柄把上一句文本误配到下一条消息
-        if (wechatAsrRef.current) {
-          wechatAsrRef.current.finish();
-          wechatAsrRef.current = null;
-        }
-        // 安全隐藏loading(可能未显示)
-        try { Taro.hideLoading(); } catch {}
-        // 机型兼容：部分基础库不支持当前请求的编码（start 不抛异常、只在录音阶段报
-        // invalid format）。按 wav → m4a → mp3 逐级降档，用户重新按住即可。
-        // ⚠️ 必须用 ref 而不是闭包变量——onError 只注册一次，闭包里的标记不会随新录音重置。
-        // 已到最低档 mp3 还报错就是真故障，不再误导用户「换个格式试试」。
-        const TIERS: Array<'wav' | 'm4a' | 'mp3'> = ['wav', 'm4a', 'mp3'];
-        const curIdx = TIERS.indexOf(recordFormatRef.current);
-        if (/format|codec|m4a|wav/i.test(errMsg) && curIdx >= 0 && curIdx < TIERS.length - 1) {
-          const nextFmt = TIERS[curIdx + 1];
-          formatTierRef.current = curIdx + 1;
-          logWarn(`[chat] 🎙️ 本机不支持 ${recordFormatRef.current} 录音，后续改用 ${nextFmt}（mp3 仅影响转文字，不影响发送）`);
-          Taro.showToast({ title: `本机型不支持该音频格式，已切换，请重新按住录音`, icon: 'none', duration: 2500 });
-          return;
-        }
-        Taro.showToast({ title: '录音失败', icon: 'none' });
-      });
-    }
-
-    return () => {
-      if (innerAudioContextRef.current) {
-        innerAudioContextRef.current.destroy();
-      }
-    };
-  }, []);
-
-  const handleUploadVoice = async (tempFilePath: string, duration: number, asrText = '') => {
-    if (!conversationId) return;
-    // 本次语音在列表里的消息 id：识别文本要按它落本机缓存，供「转文字」秒开。
-    // 走 store 返回值拿不到（sendMessage 在 store 内部生成 tempId），故发送后从 messages 里
-    // 按 media_url 反查——上传成功即 publicUrl 唯一，不会撞车。
-    let voiceMediaUrl = '';
-    try {
-      Taro.showLoading({ title: '发送中...' });
-
-      // 构造 MiniProgramFileInput 对象。**扩展名/MIME 必须跟真实录音格式一致**：
-      // 存储路径按 name 的扩展名生成，云函数 handleAsr 也据此（并结合字节嗅探）判定百度识别的
-      // format 字段（百度只接受 pcm/wav/amr/m4a）。硬编码会与「onError 降级 mp3」「机型忽略
-      // format 请求」冲突——把 mp3 存成 .m4a 后播放与识别都因容器/编码不符而失败。
-      // 扩展名取 recordFormatRef：onStop 已用**微信实际回包的文件名**校正过它（部分安卓机型会
-      // 忽略 start 请求的 m4a、实际回 mp3），所以这里就是本次音频的真实容器。
-      // 不在此处再从 tempFilePath 反解后缀：路径可能带查询串，split('.').pop() 会得到脏后缀。
-      const realExt = recordFormatRef.current; // 'wav' | 'm4a' | 'mp3'（已按实际回包校正）
-      if (!tempFilePath.toLowerCase().split(/[?#]/)[0].endsWith(`.${realExt}`)) {
-        logWarn(`[chat] ⚠️ 录音回包路径与期望格式(${realExt})不匹配，仍按已校正格式命名: ${tempFilePath}`);
-      }
-      const audioMime = realExt === 'mp3' ? 'audio/mpeg' : realExt === 'wav' ? 'audio/wav' : 'audio/mp4';
-      const file = {
-        name: `voice-${Date.now()}.${realExt}`,
-        type: audioMime,
-        size: 0, // 小程序环境不需要 size
-        tempFilePath,
-      };
-
-      // 使用统一的上传函数(自动处理小程序/Web环境)
-      logDbg(`[chat] 🎙️ 语音开始上传: file=${file.name} mime=${file.type} src=${tempFilePath}`);
-      const result = await uploadToSupabase(file, { bucket: 'chat-media' });
-
-      if (!result.success) {
-        logErr(`[chat] ❌ 语音上传失败: ${String(result.error)} path=${file.name}`);
-        throw new Error(result.error || '上传失败');
-      }
-      logDbg(`[chat] ✅ 语音已存入 chat-media: ${String(result.data?.path)}`);
-
-      // 获取公开 URL
-      const publicUrl = publicMediaUrl('chat-media', result.data.path);
-      voiceMediaUrl = publicUrl;
-
-      // 发送消息
-      await sendMessage(conversationId, `[${Math.ceil(duration / 1000)}s]`, 'voice', publicUrl);
-      bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
-      // 发送后刷新列表(滚底由 messages.length 变化 effect 统一处理)
-      await fetchMessages(conversationId);
-      logDbg('[chat] 语音消息发送完成,列表已刷新,交由自动滚底 effect 跟随最新消息');
-
-      // 免密通道（微信同声传译）的识别结果：只写本机缓存，绝不进 messages.content。
-      // 放在刷新之后，此时真实消息行已入库、能按 media_url 反查到服务端 id。
-      if (asrText && user?.id && voiceMediaUrl) {
-        const row = useMessagesStore.getState().messages.find((m) => m.media_url === voiceMediaUrl);
-        if (row) {
-          writeTranscript(user.id, row.id, asrText);
-          setTranscripts((prev) => ({ ...prev, [row.id]: asrText }));
-          // 默认展开：用户刚录完，最想知道转得对不对，收起反而要再点一次。
-          // ⚠️ 这里**不写展开记忆**（remember=false）——系统行为不是用户偏好，
-          //    否则下次进会话会把这条莫名恢复成展开态，与「折叠记忆」语义冲突。
-          setExpandedTranscripts((prev) => new Set(prev).add(row.id));
-          logDbg(`[chat] 🎙️ 录音期免密识别已落缓存: ${asrText.length} 字`);
-        } else {
-          logWarn('[chat] ⚠️ 免密识别结果未能匹配到消息行，丢弃（不影响语音已发送）');
-        }
-      }
-
-      Taro.hideLoading();
-      Taro.showToast({ title: '发送成功', icon: 'success' });
-      // 发送后保持焦点
-      setInputFocus(true);
-    } catch (e: any) {
-      logErr('上传语音失败:', e);
-      // 安全隐藏loading(可能未显示)
-      try { Taro.hideLoading(); } catch {}
-      Taro.showToast({ title: e.message || '发送失败', icon: 'none' });
-    }
-  };
-
-  const onStartRecording = useCallback(() => {
-    if (isRecording) return;
-
-    if (Taro.getEnv() !== Taro.ENV_TYPE.WEAPP) {
-      Taro.showToast({ title: '请在小程序中使用', icon: 'none' });
-      return;
-    }
-
-    setIsRecording(true);
-    setRecordingDuration(0);
-
-    // 启动计时器
-    recordingTimerRef.current = setInterval(() => {
-      setRecordingDuration((prev) => prev + 1);
-    }, 1000);
-
-    // 开始录音。**首选 wav**：百度短语音识别只接受 pcm/wav/amr/m4a，而 m4a 还额外要求
-    // AAC-LC + CBR 24000-96000 + brand mp42:0；真机日志实测部分安卓机型会**忽略**
-    // `format:'m4a'` 请求、实际回包 mp3（云函数拿到 ctype=audio/mpeg），这类语音无论怎么
-    // 命名都送不进百度 → 用户永远看到 415。wav 是 PCM 无编码分支，微信 RecorderManager
-    // 与百度两侧都原生支持，是唯一能绕开该死结的容器。
-    // 代价如实说明：wav 体积大（16000Hz×16bit×60s ≈ 1.9MB），但远小于云端 8MB 上限。
-    // 机型兼容兜底：少数基础库不支持 wav，逐级降档 wav → m4a → mp3，
-    // 保证「发得出去」永远优先于「转得了文字」。
-    const FORMAT_TIERS: Array<'wav' | 'm4a' | 'mp3'> = ['wav', 'm4a', 'mp3'];
-    const startRecorder = (fmt: 'wav' | 'm4a' | 'mp3') => {
-      recordFormatRef.current = fmt;
-      logDbg(`[chat] 🎙️ 录音器启动: format=${fmt} rate=16000 ch=1 bitrate=48000`);
-      recorderManagerRef.current.start({
-        duration: 60000, // 最长60秒
-        sampleRate: 16000,
-        numberOfChannels: 1,
-        encodeBitRate: 48000,
-        format: fmt,
-      });
-    };
-    // onError 已把本机判定为高档格式不可用 → 直接从更低档起步，不再重复撞墙
-    let tier = Math.min(formatTierRef.current, FORMAT_TIERS.length - 1);
-    let started = false;
-    let lastErr: unknown = null;
-    while (tier < FORMAT_TIERS.length && !started) {
-      try {
-        startRecorder(FORMAT_TIERS[tier]);
-        formatTierRef.current = tier;
-        started = true;
-      } catch (e) {
-        lastErr = e;
-        logWarn(`[chat] ⚠️ ${FORMAT_TIERS[tier]} 启动录音器失败，尝试降档:`, e);
-        tier += 1;
-      }
-    }
-    if (!started) {
-      logErr('[chat] ❌ 所有录音格式均启动失败:', lastErr);
-      setIsRecording(false);
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-        recordingTimerRef.current = null;
-      }
-      Taro.showToast({ title: '录音启动失败', icon: 'none' });
-    }
-
-    // 同步启动「微信同声传译」免密识别：必须在 start 之后调用，插件靠录音器的音频流工作。
-    // 拿不到插件（未配 APPID / 未授权）时返回 null，静默跳过——语音照常发送，
-    // 只是这条没有现成文本，长按仍可按需走云端识别（需已配置 Key）。
-    wechatAsrRef.current = startWechatAsr(recorderManagerRef.current);
-    if (!wechatAsrRef.current && hasWechatAsr()) {
-      logDbg('[chat] 🎙️ 本次录音未能启动免密识别，将仅保存语音不预转文字');
-    }
-
-    // 安全显示toast(可能因权限问题失败)
-    try {
-      Taro.showToast({ title: '正在录音...', icon: 'none', duration: 60000 });
-    } catch {}
-  }, [isRecording]);
-
-  const onStopRecording = useCallback(() => {
-    if (!isRecording) return;
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-    }
-    recorderManagerRef.current.stop();
-    Taro.hideToast();
-  }, [isRecording]);
-
-  const onSendVoice = useCallback(() => {
-    logDbg('[chat] 语音按钮被点击, isRecording:', isRecording);
-    if (isRecording) {
-      onStopRecording();
-    } else {
-      onStartRecording();
-    }
-  }, [isRecording, onStopRecording, onStartRecording]);
-
   /**
    * 发送文件：选文件 → 上传 chat-media → 发 content_type='file' 消息。
    * ⚠️ 豁免接线（与发图同款「批次级布尔」）：chooseMessageFile / chooseMedia(H5) 会拉起
@@ -1576,520 +1285,12 @@ export default function ChatPage() {
     }
   };
 
-  // ===== 语音转文字：识别 / 展开收起 / 冷启动 hydrate =====
-  /**
-   * 点「转文字」：先查本地缓存（命中即秒开展开），未命中才请求云函数。
-   * 结果只写本机缓存，**绝不写回 messages.content**——那条字段对语音消息存的是时长串
-   * `[12s]`，会话列表摘要要靠它算「[语音] 0:12」，改写会直接砸掉时长显示。
-   */
-  const handleTranscribe = useCallback(async (msgId: string) => {
-    const target = messages.find((m) => m.id === msgId);
-    const url = target?.media_url;
-    if (!url) {
-      Taro.showToast({ title: '这条语音还没有上传完成', icon: 'none' });
-      return;
-    }
-    const gen = genRef.current;
-    // 已有结果：只做展开/收起切换，不再发请求
-    const cached = transcripts[msgId] || readTranscript(user?.id, msgId);
-    if (cached) {
-      logDbg('[chat] 🎙️ 转文字命中缓存，直接切换展开:', msgId);
-      if (!transcripts[msgId]) setTranscripts((prev) => ({ ...prev, [msgId]: cached }));
-      setExpandedTranscripts((prev) => {
-        const next = new Set(prev);
-        if (next.has(msgId)) next.delete(msgId);
-        else next.add(msgId);
-        return next;
-      });
-      bumpGuard(gen);
-      return;
-    }
-    if (transcribingId) {
-      Taro.showToast({ title: '上一条还在识别中，稍等一下', icon: 'none' });
-      return;
-    }
-
-    // 免密插件只能识别「正在录的音频」，识别不了已入库的历史语音。
-    // 本机有插件能力时先给一句诚实说明，避免用户反复点同一个坏掉的云端通道。
-    if (hasWechatAsr()) {
-      Taro.showModal({
-        title: '这条语音暂时转不了',
-        content: '微信同声传译只能在录音当场识别，已经发出的语音（含对方发来的）无法回头转写。以后你录的每条语音都会自动带上文字。',
-        showCancel: false,
-        confirmText: '知道了',
-      }).catch(() => {});
-      bumpGuard(gen);
-      return;
-    }
-
-    logDbg('[chat] 🎙️ 开始语音识别:', msgId);
-    // 重试场景：先清掉上一次的失败文案，避免展开块里残留「⚠️」被误认成结果
-    setTranscripts((prev) => {
-      if (!prev[msgId]) return prev;
-      const next = { ...prev };
-      delete next[msgId];
-      return next;
-    });
-    setTranscribingId(msgId);
-    setExpandedTranscripts((prev) => new Set(prev).add(msgId));
-    bumpGuard(gen);
-    try {
-      const text = await transcribeVoice(url);
-      // 代次已变（用户离开/页面重建）→ 丢弃回包，不污染新实例
-      if (genRef.current !== gen) {
-        logDbg('[chat] 🎙️ 识别回包已过代次，丢弃');
-        return;
-      }
-      if (!text) {
-        setExpandedTranscripts((prev) => {
-          const next = new Set(prev);
-          next.delete(msgId);
-          return next;
-        });
-        Taro.showToast({ title: '没听清内容，再试试别条？', icon: 'none' });
-        return;
-      }
-      setTranscripts((prev) => ({ ...prev, [msgId]: text }));
-      writeTranscript(user?.id, msgId, text);
-      logDbg(`[chat] ✅ 语音识别完成: ${text.length} 字`);
-    } catch (e) {
-      if (genRef.current !== gen) return;
-      const message = e instanceof Error ? e.message : '识别失败，请重试';
-      logWarn('[chat] ⚠️ 语音识别失败:', message);
-      // 失败时保留展开块，在里面显示错误文案 + 重试入口，比一闪而过的 toast 更好读
-      setTranscripts((prev) => ({ ...prev, [msgId]: `⚠️ ${message}` }));
-      setExpandedTranscripts((prev) => new Set(prev).add(msgId));
-    } finally {
-      if (genRef.current === gen) setTranscribingId(null);
-    }
-  }, [messages, transcripts, transcribingId, user?.id]);
-
-  /**
-   * 折叠/展开某条语音的转写文本。
-   * `remember` 为真表示这是**用户主动**的开合（区别于免密识别成功后的默认展开），
-   * 只有主动操作才写入记忆，避免把系统行为当成用户偏好带到下次进入会话。
-   */
-  const toggleTranscript = useCallback((msgId: string, remember = true) => {
-    setExpandedTranscripts((prev) => {
-      const next = new Set(prev);
-      if (next.has(msgId)) next.delete(msgId);
-      else next.add(msgId);
-      if (remember) writeExpandedIds(user?.id, next);
-      return next;
-    });
-    bumpGuard(genRef.current);
-  }, [user?.id]);
-
-  /** 字号档位切换：点击即循环「小 → 标准 → 大」，落本地后全局生效 */
-  const cycleTranscriptFont = useCallback(() => {
-    const order: TranscriptFontScale[] = ['sm', 'base', 'lg'];
-    const idx = order.indexOf(transcriptFont);
-    const next = order[(idx + 1) % order.length];
-    setTranscriptFont(next);
-    writeTranscriptFontScale(next);
-    Taro.showToast({ title: `字号已设为${TRANSCRIPT_FONT_LABEL[next]}`, icon: 'none' });
-    bumpGuard(genRef.current);
-  }, [transcriptFont]);
-
-  /**
-   * 复制转写文本。真机常见 errno 112（隐私指引未声明「读取剪贴板」），
-   * 被拒时不静默失败，而是降级打开页面内 `<Text selectable>` 弹层让用户长按手动复制
-   * ——与 ping 页结论复制、批量诊断复制同款兜底。
-   */
-  const copyTranscript = useCallback((text: string) => {
-    const pure = text.replace(/^⚠️\s*/, '');
-    if (!pure) return;
-    Taro.setClipboardData({
-      data: pure,
-      success: () => {
-        logDbg('[chat] 📋 转写文本已复制');
-        Taro.showToast({ title: '已复制文字', icon: 'success' });
-      },
-      fail: (err) => {
-        logDbg('[chat] setClipboardData fail:', err, '→ 打开可选中文本降级弹层');
-        setTranscriptCopyText(pure);
-      },
-    });
-    bumpGuard(genRef.current);
-  }, []);
-
-  // 冷启动 hydrate：把本会话语音消息里已缓存的转写一次性读出来备好
-  // （默认仍折叠，只是数据先到位，点开展开时无需等网络）
-  useEffect(() => {
-    if (!user?.id || messages.length === 0) return;
-    const voiceIds = messages.filter((m) => m.content_type === 'voice').map((m) => m.id);
-    if (voiceIds.length === 0) return;
-    const map = readTranscripts(user.id, voiceIds);
-    const known = Object.keys(map);
-    if (known.length === 0) return;
-    setTranscripts((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const id of known) {
-        if (!next[id]) {
-          next[id] = map[id];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-    // 展开记忆只恢复「仍然有效」的 id：与本次 hydrate 出的转写取交集，
-    // 顺带让已删除/撤回消息的残留记录自然淘汰，不必额外清理。
-    const remembered = readExpandedIds(user.id);
-    if (remembered.size > 0) {
-      const valid = new Set(known.filter((id) => remembered.has(id)));
-      if (valid.size > 0) {
-        setExpandedTranscripts((prev) => {
-          const next = new Set(prev);
-          valid.forEach((id) => next.add(id));
-          return next;
-        });
-        logDbg(`[chat] ⚡ 已恢复 ${valid.size} 条语音转写的展开状态`);
-      }
-    }
-    logDbg(`[chat] ⚡ 已从本地缓存 hydrate ${known.length}/${voiceIds.length} 条语音转写`);
-  }, [user?.id, messages]);
-
-  // ⚠️ useCallback：被 renderMessageContent（语音分支）引用，而 renderMessageContent 又要
-  //    作为 prop 传给 memo 化的消息行——引用不稳会让所有语音气泡重渲染。
-  const playVoice = useCallback((messageId: string, url: string) => {
-    if (!innerAudioContextRef.current) return;
-
-    // 如果正在播放同一条,则暂停
-    if (playingVoiceId === messageId) {
-      innerAudioContextRef.current.pause();
-      setPlayingVoiceId(null);
-      return;
-    }
-
-    // 停止之前的播放
-    if (playingVoiceId) {
-      innerAudioContextRef.current.stop();
-    }
-
-    // 播放新语音（地址经签名解析：开关关直通，开关开换短时签名 URL）
-    setPlayingVoiceId(messageId);
-    void resolveMediaUrl(url).then((resolved) => {
-      if (!innerAudioContextRef.current) return;
-      innerAudioContextRef.current.src = resolved || url;
-      innerAudioContextRef.current.play();
-    });
-
-    innerAudioContextRef.current.onEnded(() => {
-      setPlayingVoiceId(null);
-    });
-
-    innerAudioContextRef.current.onError(() => {
-      setPlayingVoiceId(null);
-      Taro.showToast({ title: '播放失败', icon: 'none' });
-    });
-  }, [playingVoiceId]);
-
-  // 顶部「聊天对象名称」连点计数处理(连续3次单向返回Ping页)
-  // ⚠️ reLaunch 会销毁整个页面栈，本页实例连同 genRef/闭包一起消失，
-  //    因此不存在「回到本页后残留旧计数」的问题，无需额外清理。
-  const handleNameTripleClick = () => {
-    const newCount = nameClickCount + 1;
-    logDbg(`[chat] 名称区连点次数: ${newCount}`);
-    setNameClickCount(newCount);
-
-    // 2 秒内未继续点击则计数归零
-    if (nameClickTimerRef.current) {
-      clearTimeout(nameClickTimerRef.current);
-    }
-    nameClickTimerRef.current = setTimeout(() => {
-      logDbg('[chat] 名称区连点计数器重置');
-      setNameClickCount(0);
-    }, 2000);
-
-    if (newCount >= 3) {
-      logDbg('[chat] 触发隐藏功能: 名称区连点3次, 单向返回Ping页面');
-      setNameClickCount(0);
-      if (nameClickTimerRef.current) {
-        clearTimeout(nameClickTimerRef.current);
-      }
-      Taro.showToast({ title: '返回网络检测', icon: 'success', duration: 1500 });
-      setTimeout(() => {
-        logDbg('[chat] 🚪 [EXIT_NAME_TRIPLE_CLICK] 主动离开本页, 废弃计时起点');
-        markChatExit(); // 打退场点：下一次进入聊天页的登录统计窗口从这里起算
-        reportPresence('offline'); // 退回 ping 页 = 不在线（必须在 reLaunch 前发起）
-        abandonGuard();
-        Taro.reLaunch({ url: '/pages/ping/index' });
-      }, 500);
-    }
-  };
-
-  // 隐藏按钮点击处理(连续3次返回Ping页)
-  const handleHiddenClick = () => {
-    const newCount = hiddenClickCount + 1;
-    logDbg(`[chat] 隐藏按钮点击次数: ${newCount}`);
-    setHiddenClickCount(newCount);
-
-    // 清除之前的定时器
-    if (hiddenClickTimerRef.current) {
-      clearTimeout(hiddenClickTimerRef.current);
-    }
-
-    // 设置2秒内重置计数器
-    hiddenClickTimerRef.current = setTimeout(() => {
-      logDbg('[chat] 隐藏按钮计数器重置');
-      setHiddenClickCount(0);
-    }, 2000);
-
-    // 达到3次点击
-    if (newCount >= 3) {
-      logDbg('[chat] 触发隐藏功能: 返回Ping页面');
-      setHiddenClickCount(0);
-      if (hiddenClickTimerRef.current) {
-        clearTimeout(hiddenClickTimerRef.current);
-      }
-      Taro.showToast({ title: '返回网络检测', icon: 'success', duration: 1500 });
-      setTimeout(() => {
-        logDbg('[chat] 🚪 [EXIT_HIDDEN_CLICK] 主动离开本页, 废弃计时起点');
-        markChatExit(); // 打退场点：下一次进入聊天页的登录统计窗口从这里起算
-        reportPresence('offline'); // 退回 ping 页 = 不在线（必须在 reLaunch 前发起）
-        abandonGuard();
-        Taro.reLaunch({ url: '/pages/ping/index' });
-      }, 500);
-    }
-  };
-
-  // ===== 长按多选删除 =====
-  const exitSelectMode = useCallback(() => {
-    logDbg('[chat] 退出多选删除模式');
-    setSelectMode(false);
-    setSelectedIds([]);
-  }, []);
-
-  const toggleMessageSelect = useCallback((messageId: string) => {
-    setSelectedIds((prev) => {
-      const next = prev.includes(messageId)
-        ? prev.filter((id) => id !== messageId)
-        : [...prev, messageId];
-      logDbg('[chat] 勾选消息:', messageId, '当前已选数量:', next.length);
-      return next;
-    });
-  }, []);
-
-  // 触摸开始:650ms后触发长按,弹出多选确认菜单。
-  // 【防误触】手指移动超过10px(滚动/滑动)立即取消长按判定——
-  // 之前500ms纯计时,滚动时手指在任何消息上停顿都会误弹菜单。
-  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
-  // ⚠️ messages 的 ref 镜像：onMsgTouchStart 要作为 prop 传给 memo 化的消息行，
-  //    若把 messages 放进依赖数组，每来一条新消息所有行的 touch 回调都会换引用 → memo 全失效。
-  //    用 ref 读最新值，回调本身保持 useCallback([]) 稳定。
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  // ⚠️ handleForwardImage / handleRevoke 声明在本函数之后：依赖数组在渲染时立即求值，
-  //    直接列进去会触发 TS2448（TDZ）。用 ref 持有最新引用，回调本身保持稳定。
-  const forwardImageRef = useRef<(url: string) => void>(() => {});
-  const revokeRef = useRef<(messageId: string) => void>(() => {});
-  const quoteSummaryRef = useRef<(msg: Message) => string>(() => '');
-  const startWhereWaitRef = useRef<() => void>(() => {});
-  const onMsgTouchStart = useCallback((e: any, msgId: string) => {
-    // 长按热区已收窄到气泡/勾选框,但事件仍会冒泡到行层——多选模式内
-    // 点空白处只该退出多选,绝不能再弹操作菜单
-    if (selectMode) return;
-    pendingLongPressRef.current = null;
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    const t = e?.touches?.[0];
-    touchStartPosRef.current = t ? { x: t.clientX, y: t.clientY } : null;
-    longPressTimerRef.current = setTimeout(() => {
-      // 长按达成后抬手仍会补发一次click,置pending标记供行内消费(多选未开启时也会被ScrollView兜底消费)
-      pendingLongPressRef.current = 'longpress';
-        logDbg('[chat] 长按消息触发,弹出操作菜单:', msgId);
-      const target = messagesRef.current.find((m) => m.id === msgId);
-      // 仅自己的、对方未读、发送2分钟内的消息提供「撤回」项（服务端条件UPDATE做最终兜底）
-      void nowTick; // 依赖当前计时,确保倒计时到期后本闭包重建
-      const revocable = !!target && target.sender_id === user?.id && canRevoke(target);
-      // 图片消息长按额外提供「发送图片给朋友」转发项：把同一张已上传图片作为新消息再发一条
-      const isImageMsg = !!target && target.content_type === 'image' && !!target.media_url;
-      longPressImageUrlRef.current = isImageMsg ? (target?.media_url as string) : '';
-      // 语音消息长按提供「转文字」：结果只存本机（见 voice-transcript-cache），对方不可见
-      const isVoiceMsg = !!target && target.content_type === 'voice' && !!target.media_url;
-      // 菜单文案随本机能力变化：免密插件可用时，历史语音当场转不了就说清「以后录的会自动转」，
-      // 避免用户反复点同一个坏掉的云端通道。
-      const transcribeLabel = hasWechatAsr() ? '转文字（限新录音）' : '转文字';
-      const items = [
-        '回复',
-        ...(isImageMsg ? ['发送图片给朋友'] : []),
-        ...(isVoiceMsg ? [transcribeLabel] : []),
-        ...(revocable ? ['撤回'] : []),
-        '多选删除消息',
-      ];
-      Taro.vibrateShort({ type: 'light' }).catch(() => {});
-      Taro.showActionSheet({
-        itemList: items,
-        // 原生 ActionSheet 不吃 CSS 变量，按 systemTheme 选值（原生层只跟随系统，手动偏好不影响原生弹层底色）（=--popover-foreground 两套值）
-        itemColor: useThemeStore.getState().systemTheme === 'dark' ? '#e4e4e7' : '#3f3f46',
-        success: (res) => {
-          const label = items[res.tapIndex];
-          if (label === '回复') {
-            // 进入引用回复：展示引用条并聚焦输入框
-            if (target) {
-              logDbg('[chat] 用户选择回复消息:', target.id);
-              setReplyTo(target);
-              setInputFocus(true);
-            }
-          } else if (label === '发送图片给朋友') {
-            if (longPressImageUrlRef.current) {
-              void forwardImageRef.current(longPressImageUrlRef.current);
-            }
-          } else if (label === transcribeLabel) {
-            logDbg('[chat] 用户选择语音转文字:', msgId);
-            void handleTranscribe(msgId);
-          } else if (label === '撤回') {
-            logDbg('[chat] 用户选择撤回消息:', msgId);
-            revokeRef.current(msgId);
-          } else if (label === '多选删除消息') {
-            // 用户主动点菜单确认后才进入多选模式,此时不消费任何click,无需pending标记
-            logDbg('[chat] 用户确认进入多选删除模式');
-            setSelectMode(true);
-          } else {
-            logDbg('[chat] 用户取消,不进入任何模式');
-          }
-        },
-        fail: () => {
-          logDbg('[chat] ActionSheet被关闭,不进入任何模式');
-        },
-      });
-    }, 650);
-  }, [selectMode, user?.id, nowTick, handleTranscribe]);
-
-  // ⚠️ 这两个是纯函数（只读 ref，不依赖任何 state），useCallback([]) 固定引用，
-  //    否则消息行 memo 会因为 touch 回调每次换引用而全部失效。
-  const onMsgTouchMove = useCallback((e: any) => {
-    const start = touchStartPosRef.current;
-    const t = e?.touches?.[0];
-    if (!start || !t) return;
-    const dx = Math.abs(t.clientX - start.x);
-    const dy = Math.abs(t.clientY - start.y);
-    if ((dx > 10 || dy > 10) && longPressTimerRef.current) {
-      logDbg(`[chat] 手指移动(${Math.round(dx)},${Math.round(dy)}px),取消长按判定`);
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  }, []);
-
-  const onMsgTouchEnd = useCallback(() => {
-    touchStartPosRef.current = null;
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  }, []);
 
   // 头像加载失败：记下发送者 id，后续该发送者的消息统一降级为文字头像。
   // ⚠️ useCallback([])：作为 prop 传给 memo 化的消息行，引用必须稳定。
   const handleAvatarError = useCallback((senderId: string) => {
     setAvatarErrorIds((prev) => (prev.has(senderId) ? prev : new Set(prev).add(senderId)));
   }, []);
-
-  // 多选模式下点击消息行:切换勾选。
-  // 【根因】小程序/Taro里子元素onClick默认继续冒泡到ScrollView,
-  // 会被ScrollView的"点空白退出多选"逻辑误判并exitSelectMode,
-  // 表现为"刚勾上第2条就自动取消"。必须显式stopPropagation阻断冒泡。
-  const lastToggleRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
-  const onMsgTapInSelectMode = useCallback((messageId: string, e?: any) => {
-    // 关键:无论后续走哪条分支,先阻断向ScrollView的冒泡
-    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-    if (!selectMode) return;
-    // 长按刚触发(弹菜单)的消息,其抬手补发的click直接消费掉,不进入toggle逻辑。
-    // 同步复位longPressFiredRef,防止其它层再次误判。
-    if (pendingLongPressRef.current !== null) {
-      pendingLongPressRef.current = null;
-      longPressFiredRef.current = false;
-      logDbg('[chat] 消费长按后的误触click:', messageId);
-      return;
-    }
-    // 一次物理触摸可能派发多次click(行内+残留),400ms同id去重作为最后防线。
-    const now = Date.now();
-    if (lastToggleRef.current.id === messageId && now - lastToggleRef.current.time < 400) {
-      logDbg('[chat] 同一消息400ms内重复toggle,已去重:', messageId);
-      return;
-    }
-    lastToggleRef.current = { id: messageId, time: now };
-    logDbg('[chat] 点击消息行,切换勾选(已阻断冒泡):', messageId);
-    toggleMessageSelect(messageId);
-  }, [selectMode, toggleMessageSelect]);
-
-  // 全选/取消全选
-  const handleToggleSelectAll = () => {
-    if (selectedIds.length === messages.length) {
-      logDbg('[chat] 取消全选');
-      setSelectedIds([]);
-    } else {
-      logDbg('[chat] 全选消息,数量:', messages.length);
-      setSelectedIds(messages.map((m) => m.id));
-    }
-  };
-
-  // 删除已勾选的消息(软删除,仅自己视图消失)。
-  // 【防误删】点删除先弹二次确认,避免多选模式下顺手点错直接删掉。
-  const handleDeleteSelected = () => {
-    if (selectedIds.length === 0) {
-      Taro.showToast({ title: '请先选择消息', icon: 'none' });
-      return;
-    }
-    const count = selectedIds.length;
-    logDbg('[chat] 点击删除按钮,弹出二次确认,数量:', count);
-    Taro.showModal({
-      title: '确认删除',
-      content: `确定删除选中的 ${count} 条消息吗？仅从你的记录中移除。`,
-      confirmText: '删除',
-      // 原生 Modal 不吃 CSS 变量：浅色保留原红，深色提亮一档（=--destructive 深色值）
-      confirmColor: useThemeStore.getState().systemTheme === 'dark' ? '#f87171' : '#e64340',
-      success: async (res) => {
-        if (!res.confirm) {
-          logDbg('[chat] 用户取消删除');
-          return;
-        }
-        logDbg('[chat] 确认删除选中消息,数量:', count);
-        try {
-          Taro.showLoading({ title: '删除中...', mask: true });
-          for (const id of selectedIds) {
-            await deleteMessage(id);
-          }
-          Taro.hideLoading();
-          Taro.showToast({ title: `已删除${count}条`, icon: 'success', duration: 1200 });
-          exitSelectMode();
-          bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
-        } catch (e) {
-          try { Taro.hideLoading(); } catch (_) {}
-          logErr('[chat] 删除选中消息失败:', e);
-          Taro.showToast({ title: (e as Error).message || '删除失败', icon: 'none' });
-        }
-      },
-      fail: () => {
-        logDbg('[chat] 确认弹窗打开失败');
-      },
-    });
-  };
-
-  // 撤回自己发送且对方未读的消息(二次确认后执行,双方替换为撤回占位)
-  const handleRevoke = useCallback((messageId: string) => {
-    Taro.showModal({
-      title: '撤回消息',
-      content: '仅可撤回对方未读的消息，撤回后双方均不可见。',
-      confirmText: '撤回',
-      // 原生 Modal 不吃 CSS 变量：浅色保留原红，深色提亮一档（=--destructive 深色值）
-      confirmColor: useThemeStore.getState().systemTheme === 'dark' ? '#f87171' : '#e64340',
-      success: async (res) => {
-        if (!res.confirm) return;
-        try {
-          await revokeMessage(messageId);
-          logDbg('[chat] 消息撤回成功:', messageId);
-          Taro.showToast({ title: '已撤回', icon: 'success', duration: 1200 });
-          bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
-        } catch (e) {
-          logErr('[chat] 撤回消息失败:', e);
-          Taro.showToast({ title: (e as Error).message || '撤回失败', icon: 'none' });
-        }
-      },
-    });
-  }, [revokeMessage]);
-  // 把最新实现挂到 ref 上（onMsgTouchStart 通过 ref 调用，避免依赖数组 TDZ）
-  revokeRef.current = handleRevoke;
 
   // 撤回倒计时周期刷新(60s一次):超时后长按菜单不再出现「撤回」项。
   // ⚡ 性能：每 60s 一次的 setState 会让 4200 行页面全量重渲染（messages.map 重跑几百次
@@ -2214,29 +1415,6 @@ export default function ChatPage() {
       },
     });
   };
-
-  /**
-   * 表情面板点击：**只把表情插入输入框，不直接发送**（用户要求）。
-   * ⚠️ 旧实现是点一下立刻 `sendMessage(..., 'emoji')` 发出去，用户反馈「选表情就发出去了」——
-   *    表情应当和打字一样先进入输入框，由用户自己决定什么时候按发送。
-   * ⚠️ 插入位置取光标处（`selectionStart`），没有光标信息时追加到末尾；
-   *    插入后把光标移到表情之后，连续点多个表情能按顺序接上。
-   * ⚠️ 不关闭面板：用户通常要连选几个表情，关掉就得重新点开。
-   */
-  const onPickEmoji = useCallback((emoji: string) => {
-    logDbg(`[chat] 😊 表情面板选中: ${emoji}`);
-    const prev = inputValue;
-    const pos = typeof inputSelection === 'number' ? inputSelection : prev.length;
-    const next = prev.slice(0, pos) + emoji + prev.slice(pos);
-    setInputValue(next);
-    setInputSelection(pos + emoji.length);
-    bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
-    // 记入「最近使用」：pushRecentEmoji 直接返回更新后的完整列表，省一次读存储。
-    // ⚠️ 不 await、不 try/catch：本地存储失败不该影响「表情已插入输入框」这个主流程。
-    const updated = pushRecentEmoji(user?.id, emoji);
-    setRecentEmojis(updated);
-    logDbg(`[chat] 表情已插入输入框: ${emoji}（长度 ${prev.length} → ${next.length}），最近表情 ${updated.length} 个`);
-  }, [inputValue, inputSelection, user?.id]);
 
   /**
    * 【取消多图上传】递增代次令牌即可让在途的压缩回调 / 上传队列 / 发送阶段全部丢弃回包。
@@ -3264,7 +2442,7 @@ export default function ChatPage() {
                     </View>
                     {failed ? (
                       <View className="mt-1 flex flex-col gap-2">
-                        <Text className={`text-xs leading-normal ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
+                        <Text className={`text-sm leading-normal ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
                           {transcript.replace(/^⚠️\s*/, '')}
                         </Text>
                         <View
@@ -3609,22 +2787,13 @@ export default function ChatPage() {
             scrollIntoView={scrollIntoViewId}
             className="py-4"
             style={{
-              // 键盘弹出时:视口 - 键盘高度 - 顶部导航(50px) - 底部输入区(130px)
-              // 键盘未弹出:视口 - 顶部导航(50px) - 底部输入区(130px)
-              // 在原始扣减值基础上加大48px(约1.5格):消息区变矮后,底部留白把最新消息
-              // 从视口底缘向上顶起,自动滚到底时信息停留位置整体上移
-              // 表情面板态：面板 240 + 操作栏 48 + 输入行 56 + 导航/安全区余量 98 = 442px。
-              // ⚠️ 必须与 `inputAreaH`（EMOJI_PANEL_H + EMOJI_ACTION_BAR_H）同源：
-              //    面板高度改了这里也要改，否则最新消息会被面板遮住。
-              height: showEmojiPanel
-                ? `calc(100vh - ${EMOJI_PANEL_H + EMOJI_ACTION_BAR_H + INPUT_ROW_HEIGHT + 98}px)`
-                : keyboardOffset > 0
-                  ? `calc(100vh - ${keyboardOffset}px - 228px)`
-                  : `calc(100vh - 228px)`,
+              // 高度只引用预算等式（reserveBase + bottomStackH，见上方算术注释），
+              // 不在此处再单独加键盘/面板高，避免双扣。
+              height: `calc(100vh - ${reserveBase + bottomStackH}px)`,
               // boxSizing:border-box 下 paddingBottom 计入高度内,不会撑破 ScrollView;
               // 键盘弹出时可视区被压缩,加大底部留白让最后一条消息可滚入键盘上方的空白区,
               // 配合滚底 effect 保证最新消息永不被输入区/键盘遮挡
-              paddingBottom: keyboardOffset > 0 || showEmojiPanel ? '160px' : '140px'
+              paddingBottom: effectiveKeyboardOffset > 0 || showEmojiPanel ? '160px' : '140px'
             }}
             onClick={() => {
               // 长按抬手补发的click落在空白处:消费掉,不退出多选
@@ -3689,7 +2858,7 @@ export default function ChatPage() {
                     onClick={handleLoadOlder}
                     className={`active:opacity-60 px-4 py-2 rounded-full bg-secondary ${loadingOlder ? 'opacity-50' : ''}`}
                   >
-                    <Text className="text-muted-foreground text-xs leading-none">
+                    <Text className="text-muted-foreground text-sm leading-none">
                       {loadingOlder ? '加载中...' : '加载更多历史消息'}
                     </Text>
                   </View>
@@ -3753,10 +2922,10 @@ export default function ChatPage() {
 
       {/* 表情面板（微信原生做法：从底部向上展开、**盖住键盘区域**，底部固定「删除 + 发送」操作栏）。
           ⚠️⚠️ 必须 `position: fixed` 贴在输入区正上方，**不能**留在文档流里（用户反馈「点笑脸不弹表情」的根因）：
-             输入区本身是 `position: fixed; bottom: keyboardOffset`，而本面板原先写在文档流末尾——
+             输入区本身是 `position: fixed; bottom: effectiveKeyboardOffset`，而本面板原先写在文档流末尾——
              它会被排到「整页内容高度」之后，也就是**视口下方**。`showEmojiPanel` 确实变成了 true、
              面板也确实渲染了，但用户完全看不到，表现就是「点了没反应」。
-          ⚠️ 高度必须与 `inputAreaH`（EMOJI_PANEL_H + EMOJI_ACTION_BAR_H）严格同源：
+          ⚠️ 高度必须与预算等式的 emojiPanelH（EMOJI_PANEL_H + EMOJI_ACTION_BAR_H）严格同源：
              消息区 ScrollView 的 height 是按这个值扣减的，两处不一致会让最新消息被面板遮住。
           ⚠️ 层级 zIndex 取 99：低于输入区（100），高于消息区，保证面板永远在输入行下方、消息上方。
           ⚠️ 结构分两层：上层 ScrollView 只放表情（可滚动），下层操作栏**固定不滚动**——
@@ -3766,7 +2935,7 @@ export default function ChatPage() {
           className="bg-card border-t border-border"
           style={{
             position: 'fixed',
-            bottom: keyboardOffset + INPUT_ROW_HEIGHT,
+            bottom: composerRowH, // 面板打开时有效键盘高已清零，面板贴输入栏上沿（预算等式）
             left: 0,
             right: 0,
             zIndex: 99,
@@ -3937,7 +3106,7 @@ export default function ChatPage() {
         <View className="flex flex-row items-center gap-2 px-3 py-2 bg-secondary border-t border-border">
           <View className="i-lucide-corner-up-left w-4 h-4 shrink-0 text-muted-foreground" />
           <Text
-            className="text-xs text-muted-foreground flex-1"
+            className="text-sm text-muted-foreground flex-1"
             style={{
               display: '-webkit-box',
               WebkitBoxOrient: 'vertical',
@@ -3962,13 +3131,13 @@ export default function ChatPage() {
           className="flex flex-row items-center gap-2 px-3 py-2 bg-secondary border-t border-border"
           style={{
             position: 'fixed',
-            bottom: keyboardOffset + INPUT_ROW_HEIGHT,
+            bottom: bottomStackH, // 浮在整个底部栈（键盘/面板+输入栏）之上
             left: 0,
             right: 0,
             zIndex: 99,
           }}
         >
-          <Text className="text-xs text-muted-foreground leading-none flex-1">
+          <Text className="text-sm text-muted-foreground leading-none flex-1">
             {uploadSummary || '上传中…'}
           </Text>
           <View
@@ -3987,17 +3156,17 @@ export default function ChatPage() {
         className="bg-secondary"
         style={{
           position: 'fixed',
-          bottom: keyboardOffset,
+          bottom: effectiveKeyboardOffset,
           left: 0,
           right: 0,
           zIndex: 100,
           // 键盘弹出时不需要安全区域padding,否则会有额外空白
-          paddingBottom: keyboardOffset > 0 ? '0' : 'env(safe-area-inset-bottom)',
+          paddingBottom: effectiveKeyboardOffset > 0 ? '0' : 'env(safe-area-inset-bottom)',
         }}
       >
-        {/* 输入区域 - 一行布局:语音 | 输入框 | 附件 | 位置 */}
+        {/* 输入区域 - 一行布局:语音 | 输入框 | 表情 | 附件；多行时按钮贴底（微信同款） */}
         <Form onSubmit={onSendText}>
-          <View className="flex flex-row items-center gap-2 px-3 py-2">
+          <View className="flex flex-row items-end gap-2 px-3 py-2">
             {/* 语音按钮（外层 p-1 把命中区扩到约 44px，视觉圆环尺寸不变）
                 ⚠️ 语音入口只保留这一个：原先输入框内还有一个麦克风图标（同样调 onSendVoice），
                    两个入口功能完全重复，已按用户要求移除。 */}
@@ -4010,24 +3179,44 @@ export default function ChatPage() {
               </View>
             </View>
 
-            {/* 输入框容器 */}
+            {/* 输入框容器：多行自适应（微信同款）——autoHeight 随行数增高，
+                style.maxHeight 封顶 5 行后框内滚动；增量高度经 onLineChange
+                进入预算等式的 composerRowH，只扣一处（见上方算术注释）。 */}
             <View className="flex-1 bg-card rounded-lg px-3 py-2 border border-border flex flex-row items-center gap-2">
-              <Input
+              <Textarea
                 ref={inputRef}
-                className="flex-1 bg-transparent text-foreground"
+                className="flex-1 bg-transparent text-foreground text-base leading-6"
+                style={{ width: '100%', minHeight: `${TEXTAREA_LINE_H}px`, maxHeight: `${TEXTAREA_MAX_H}px` }}
                 value={inputValue}
                 focus={inputFocus}
-                adjustPosition={false} // 禁用系统自动上推,改为手动监听键盘高度
+                autoHeight
+                fixed // 位于 position:fixed 输入栏内，微信要求显式声明
+                maxlength={-1} // Textarea 默认上限 140 字，必须解除（长消息/粘贴）
+                showConfirmBar={false} // 去掉键盘上方「完成」栏（微信聊天同款）
+                adjustPosition={false} // 禁用系统自动上推，键盘只经预算等式补偿一次
+                onLineChange={(e) => {
+                  const h = e.detail.height;
+                  if (typeof h === 'number' && h > 0) {
+                    setComposerTextH(Math.min(Math.max(Math.round(h), TEXTAREA_LINE_H), TEXTAREA_MAX_H));
+                  }
+                }}
                 onInput={(e) => {
                   const newValue = e.detail.value;
                   logDbg('[chat] 输入框内容变化:', newValue);
                   setInputValue(newValue);
-                  // 记录光标位置：表情插入要插在光标处而不是永远追加到末尾
-                  const sel = (e.detail as { selectionStart?: number }).selectionStart;
+                  // 记录光标位置：表情插入要插在光标处而不是永远追加到末尾。
+                  // ⚠️ Textarea onInput 回报的是 cursor（Input 时代是 selectionStart），
+                  //    两者都读，兼容 H5 实现差异。
+                  const detail = e.detail as { cursor?: number; selectionStart?: number };
+                  const sel = typeof detail.cursor === 'number' ? detail.cursor : detail.selectionStart;
                   if (typeof sel === 'number') setInputSelection(sel);
                   bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
                   // 功能⑥：有内容才广播（清空输入框不算「正在输入」），内部自带节流与隐藏门控
                   if (newValue.trim()) notifyPeerTyping();
+                }}
+                onSelectionChange={(e) => {
+                  const sel = (e.detail as { selectionStart?: number }).selectionStart;
+                  if (typeof sel === 'number') setInputSelection(sel);
                 }}
                 onFocus={() => {
                   logDbg('[chat] 输入框获得焦点');
@@ -4040,8 +3229,11 @@ export default function ChatPage() {
                   }
                   bumpGuard(genRef.current); // 用户操作，重置120秒计时起点
                 }}
-                onBlur={() => {
+                onBlur={(e) => {
                   logDbg('[chat] 输入框失去焦点,当前键盘偏移:', keyboardOffset);
+                  // 失焦时记下光标：随后点表情面板插入时仍插在原光标处
+                  const cursor = (e.detail as { cursor?: number }).cursor;
+                  if (typeof cursor === 'number') setInputSelection(cursor);
                   // 同步受控 focus 状态：系统手势/返回键收键盘后若仍为 true，
                   // 再次点输入框可能因 prop 未变化而不弹键盘
                   setInputFocus(false);
@@ -4053,8 +3245,10 @@ export default function ChatPage() {
                 }}
                 placeholder="输入消息"
                 placeholderClass="text-muted-foreground"
+                // 发送键行为对齐微信：键盘右下角为「发送」，按下即发且键盘不收起；
+                // 多行靠自动换行/粘贴换行，回车不插入换行（与微信聊天一致）。
                 confirmType="send"
-                confirmHold // 点击键盘右下角"发送"键时保持键盘不收起
+                confirmHold
                 onConfirm={onSendText}
               />
             </View>
@@ -4078,7 +3272,7 @@ export default function ChatPage() {
                 logDbg(`[chat] 😊 表情按钮点击 → 面板 ${next ? '展开' : '收起'}（keyboardOffset=${keyboardOffset}）`);
                 // 微信原生行为：展开表情面板时**收起键盘**，面板占据键盘原来的位置。
                 // ⚠️ 不收起键盘的话，面板会叠在键盘上方，可视区被压掉近一半，表情区只剩一两行。
-                // ⚠️ 收起键盘靠 `setInputFocus(false)`（Input 是受控 focus），
+                // ⚠️ 收起键盘靠 `setInputFocus(false)`（Textarea 是受控 focus），
                 //    键盘高度由 useKeyboardOffset 监听 onKeyboardHeightChange 自动归零，
                 //    面板的 bottom 随之从「键盘高度 + 输入行」落回「输入行」，正好贴住输入区。
                 if (next) setInputFocus(false);
@@ -4118,12 +3312,12 @@ export default function ChatPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <Text className="text-foreground text-sm font-bold block mb-1">自动复制失败，请长按下方文字复制</Text>
-            <Text className="text-muted-foreground text-xs block mb-3 leading-relaxed">
+            <Text className="text-muted-foreground text-sm block mb-3 leading-relaxed">
               当前无法自动复制到剪贴板，请长按下方文字手动复制。
             </Text>
             <View className="bg-secondary rounded-lg p-3">
               <ScrollView scrollY style={{ maxHeight: '50vh' }}>
-                <Text className="text-foreground text-xs leading-relaxed break-all" selectable userSelect>
+                <Text className="text-foreground text-sm leading-relaxed break-all" selectable userSelect>
                   {transcriptCopyText}
                 </Text>
               </ScrollView>
@@ -4171,7 +3365,7 @@ export default function ChatPage() {
             }}
           >
             <Text className="text-lg font-bold text-foreground">运动步数对比</Text>
-            <Text className="text-xs text-muted-foreground mt-1 leading-6">
+            <Text className="text-sm text-muted-foreground mt-1 leading-6">
               {`和 ${displayPeerName} 逐日对比 · 数据来自微信运动`}
             </Text>
 

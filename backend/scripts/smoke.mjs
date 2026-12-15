@@ -1115,6 +1115,105 @@ section('2.1.0 数据导出 + 账号注销（匿名化）');
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+section('会话置顶/免打扰 + 消息搜索');
+{
+  const mk = async (name) => {
+    const r = await api('POST', '/api/auth/register', {
+      body: { username: `${name}_${RUN}`, password: 'pass1234' },
+    });
+    return { id: r.body?.data?.user?.id, token: r.body?.data?.session?.access_token };
+  };
+  const gina = await mk('gina');
+  const hank = await mk('hank');
+  const ivan = await mk('ivan'); // 陌生人：与 gina/hank 无会话
+  const conv = await db(gina.token, {
+    op: 'insert', table: 'conversations', single: true,
+    values: { user1_id: gina.id, user2_id: hank.id },
+  });
+  const prefConv = conv.body?.data?.id;
+  check('偏好测试会话创建', !!prefConv, conv.body);
+
+  const setPin = await api('POST', '/api/conversation-prefs', {
+    token: gina.token, body: { conversation_id: prefConv, pinned: true },
+  });
+  check('置顶 → pinned=true muted=false（部分更新默认）',
+    setPin.status === 200 && setPin.body?.data?.pinned === true && setPin.body?.data?.muted === false, setPin.body);
+  const setMute = await api('POST', '/api/conversation-prefs', {
+    token: gina.token, body: { conversation_id: prefConv, muted: true },
+  });
+  check('免打扰 → muted=true 且 pinned 保留（部分更新合并）',
+    setMute.body?.data?.muted === true && setMute.body?.data?.pinned === true, setMute.body);
+  const mine = await api('GET', '/api/conversation-prefs', { token: gina.token });
+  check('本人偏好列表命中置顶+免打扰',
+    (mine.body?.data ?? []).some((x) => x.conversation_id === prefConv && x.pinned && x.muted), mine.body);
+  const peerPrefs = await api('GET', '/api/conversation-prefs', { token: hank.token });
+  check('对方偏好隔离（看不到我的置顶/免打扰）',
+    !(peerPrefs.body?.data ?? []).some((x) => x.conversation_id === prefConv), peerPrefs.body);
+  const strangerSet = await api('POST', '/api/conversation-prefs', {
+    token: ivan.token, body: { conversation_id: prefConv, pinned: true },
+  });
+  check('陌生人给他人会话写偏好 → 403', strangerSet.status === 403, strangerSet.body);
+  const badFlag = await api('POST', '/api/conversation-prefs', {
+    token: gina.token, body: { conversation_id: prefConv, pinned: 'yes' },
+  });
+  check('pinned 非布尔 → 400', badFlag.status === 400, badFlag.body);
+  const noAuth = await api('GET', '/api/conversation-prefs');
+  check('偏好无 token → 401', noAuth.status === 401, noAuth.body);
+  const viaDb = await db(gina.token, { op: 'select', table: 'conversation_prefs' });
+  check('conversation_prefs 经 /api/db 不可达（未知表）', !!viaDb.body?.error, viaDb.body);
+
+  // 搜索：字面 % / _ 转义 + 权限隔离 + 撤回/软删排除
+  const kw = `findme-${RUN}`;
+  await db(hank.token, { op: 'insert', table: 'messages',
+    values: { conversation_id: prefConv, content: `hello ${kw} world 100%_done` } });
+  await db(hank.token, { op: 'insert', table: 'messages',
+    values: { conversation_id: prefConv, content: `decoy 100Xdone ${RUN}` } });
+  const search = (token, keyword) =>
+    api('POST', '/api/messages/search', { token, body: { keyword } });
+  const hit = await search(gina.token, kw);
+  check('搜索命中本人会话消息（带会话/对方/片段）',
+    hit.status === 200 && (hit.body?.data?.items ?? []).length === 1
+      && hit.body.data.items[0].conversation_id === prefConv
+      && hit.body.data.items[0].peer_id === hank.id
+      && hit.body.data.items[0].snippet.includes(kw), hit.body);
+  const pct = await search(gina.token, '100%_done');
+  check('搜索 %/_ 按字面匹配（不命中 100Xdone 诱饵）',
+    (pct.body?.data?.items ?? []).length === 1
+      && pct.body.data.items[0].snippet.includes('100%_done'), pct.body);
+  const strangerHit = await search(ivan.token, kw);
+  check('陌生人搜他人会话关键词 → 空结果',
+    strangerHit.status === 200 && (strangerHit.body?.data?.items ?? []).length === 0, strangerHit.body);
+  const emptyKw = await search(gina.token, '   ');
+  check('空关键词 → 400', emptyKw.status === 400, emptyKw.body);
+  const longKw = await search(gina.token, 'x'.repeat(65));
+  check('超长关键词 → 400', longKw.status === 400, longKw.body);
+  // 软删后本人搜不到、对方仍能搜到
+  const hitId = hit.body?.data?.items?.[0]?.id;
+  if (hitId) {
+    await db(gina.token, { op: 'insert', table: 'message_deletes',
+      values: { message_id: hitId, user_id: gina.id } });
+    const afterDel = await search(gina.token, kw);
+    check('本人软删后搜索不再命中', (afterDel.body?.data?.items ?? []).length === 0, afterDel.body);
+    const peerStill = await search(hank.token, kw);
+    check('对方搜索不受本人软删影响', (peerStill.body?.data?.items ?? []).length === 1, peerStill.body);
+  }
+  // 导出含偏好；注销清理偏好（用 ivan 自注销前先与 gina 建会话+偏好）
+  const ivanConv = await db(ivan.token, {
+    op: 'insert', table: 'conversations', single: true,
+    values: { user1_id: ivan.id, user2_id: gina.id },
+  });
+  await api('POST', '/api/conversation-prefs', {
+    token: ivan.token, body: { conversation_id: ivanConv.body?.data?.id, muted: true },
+  });
+  const ivanExp = await api('GET', '/api/auth/export', { token: ivan.token });
+  check('数据导出含 conversation_prefs',
+    (ivanExp.body?.data?.conversation_prefs ?? []).some((x) => x.muted === true), ivanExp.body?.data?.conversation_prefs);
+  const ivanDel = await api('POST', '/api/auth/delete-account', {
+    token: ivan.token, body: { password: 'pass1234', confirm: 'DELETE_ACCOUNT' },
+  });
+  check('注销（含偏好清理）→ deleted', ivanDel.body?.data?.deleted === true, ivanDel.body);
+}
+
 section('双向删除后彻底清理');
 {
   const r1 = await rpc(users.alice.token, 'purge_conversation_if_both_deleted', {

@@ -66,6 +66,7 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.2.0', date: '2026-12-15' },
   { version: '2.1.0', date: '2026-12-14' },
   { version: '2.0.2', date: '2026-12-14' },
   { version: '2.0.1', date: '2026-12-14' },
@@ -96,6 +97,18 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.2.0',
+    date: '2026-12-15',
+    title: '会话置顶/免打扰、消息搜索与输入体验升级',
+    items: [
+      '会话列表长按可置顶、开启消息免打扰（免打扰会话不计入角标）',
+      '搜索框可搜聊天记录：输入关键词即可找到历史消息并跳转会话',
+      '聊天输入框支持多行：长文本自动增高，发送键发送',
+      '全站字号上移一档，正文与次级文字更易读',
+      '聊天页内部结构重构，后续迭代更稳',
+    ],
+  },
   {
     version: '2.1.0',
     date: '2026-12-14',

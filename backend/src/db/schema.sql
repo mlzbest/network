@@ -105,6 +105,19 @@ CREATE INDEX IF NOT EXISTS idx_conversations_user1_last ON conversations(user1_i
 CREATE INDEX IF NOT EXISTS idx_conversations_user2_last ON conversations(user2_id, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_profiles_openid ON profiles(openid);
 
+-- 会话偏好（置顶/免打扰，per-user）：只经专用路由 /api/conversation-prefs
+-- 读写（参与者校验 + 部分更新合并），不登记 schema-map、/api/db 不可达。
+-- pinned/muted 用 integer 0/1 与 D1 版同型，避开 boolean 方言差异。
+CREATE TABLE IF NOT EXISTS conversation_prefs (
+  user_id         uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  pinned          integer NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  muted           integer NOT NULL DEFAULT 0 CHECK (muted IN (0, 1)),
+  updated_at      TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"."MS"Z'),
+  PRIMARY KEY (user_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_prefs_conv ON conversation_prefs(conversation_id);
+
 -- 消息级软删除（单用户对单条）
 CREATE TABLE IF NOT EXISTS message_deletes (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),

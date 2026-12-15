@@ -856,7 +856,7 @@ export default function ProfilePage() {
             );
           })}
         </View>
-        <Text className="block text-xs text-muted-foreground mt-2 leading-relaxed">
+        <Text className="block text-sm text-muted-foreground mt-2 leading-relaxed">
           手动选择浅色/深色时，顶部胶囊与底部标签栏仍跟随微信系统外观，可能与页面不一致。
         </Text>
       </View>
@@ -868,7 +868,7 @@ export default function ProfilePage() {
           <Text className="text-xs text-muted-foreground">{version.text}</Text>
         </View>
         <Text className="text-foreground mt-1">检测网络</Text>
-        <Text className="text-xs text-muted-foreground mt-1 leading-relaxed">
+        <Text className="text-sm text-muted-foreground mt-1 leading-relaxed">
           网络诊断，帮你快速判断「是网络的问题还是网站的问题」。
         </Text>
         <Text className="text-xs text-muted-foreground mt-2">当前运行环境：{version.source}</Text>
@@ -1098,7 +1098,7 @@ export default function ProfilePage() {
                 ? '当前已隐藏。对方将看不到你的在线状态，也不会收到你的输入提示。'
                 : '当前公开。对方可看到你在不在、以及最后活跃时间。'}
             </Text>
-            <Text className="block text-xs text-muted-foreground mb-6 leading-relaxed">
+            <Text className="block text-sm text-muted-foreground mb-6 leading-relaxed">
               该设置保存在云端，换设备或重新登录后依然生效。
             </Text>
 
