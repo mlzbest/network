@@ -1,6 +1,6 @@
 {
   "name": "network-view",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "Meoo Mini Program Application",
   "meoo": {
@@ -60,7 +60,7 @@
     "@eslint/eslintrc": "^3.3.1",
     "@iconify-json/lucide": "^1.2.0",
     "@iconify-json/mdi": "^1.2.3",
-    "@tailwindcss/postcss": "^4.3.5",
+    "@tailwindcss/postcss": "4.1.18",
     "@tarojs/cli": "4.2.0",
     "@tarojs/plugin-generator": "4.2.0",
     "@tarojs/plugin-mini-ci": "^4.2.0",
@@ -84,7 +84,7 @@
     "react-refresh": "^0.14.0",
     "stylelint": "^16.4.0",
     "stylelint-config-standard": "^38.0.0",
-    "tailwindcss": "^4.3.5",
+    "tailwindcss": "4.1.18",
     "taro-lucide-tabbar": "^1.5.2",
     "terser": "^5.30.4",
     "typescript": "^5.4.5",

@@ -66,6 +66,7 @@ export interface ChangelogListItem {
  *   用它当发布序列会让列表出现「73 → 64」这种断崖，用户会以为版本被漏掉了。
  */
 export const RELEASES: { version: string; date: string }[] = [
+  { version: '2.4.1', date: '2026-12-15' },
   { version: '2.4.0', date: '2026-12-15' },
   { version: '2.3.0', date: '2026-12-15' },
   { version: '2.2.0', date: '2026-12-15' },
@@ -99,6 +100,12 @@ export const RELEASES: { version: string; date: string }[] = [
  *    与更新日志会停在旧版本、和微信后台对不上。
  */
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '2.4.1',
+    date: '2026-12-15',
+    title: '修复样式兼容问题',
+    items: ['修复样式兼容问题'],
+  },
   {
     version: '2.4.0',
     date: '2026-12-15',

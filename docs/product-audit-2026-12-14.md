@@ -199,3 +199,7 @@
   出现必需修复时单独一轮做，不与功能混杂。
 - 真机待验：分包首次进入 batch-diag/location-track、ping 预加载后进入
   零等待感、320 小图清晰度、typing 指示（legacy）。
+- **tailwind 4.3 WXSS 不兼容（2.4.1 回退）**：tailwindcss/@tailwindcss/postcss
+  4.1.18→4.3.5 后产物含 `page:not(#\#)` 特异性 hack，微信 WXSS 解析器拒绝
+  （上传报错 `app-origin.wxss: unexpected \``）；无官方开关关闭该 hack，
+  已回退并精确锁定 4.1.18，后续升 tailwind 前必须先验产物无 `:not(#`。
